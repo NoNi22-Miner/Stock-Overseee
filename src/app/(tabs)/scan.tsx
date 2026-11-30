@@ -61,6 +61,7 @@ export default function ScanScreen() {
   const [locations, setLocations] = useState<Location[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [stockRows, setStockRows] = useState<StockRow[]>([]);
+  const [stockKnown, setStockKnown] = useState(false);
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
   const [fromCache, setFromCache] = useState(false);
 
@@ -117,6 +118,7 @@ export default function ScanScreen() {
     setStockRows(s.value);
     setSyncedAt(s.at);
     setFromCache(s.fromCache);
+    setStockKnown(true);
   }, []);
 
   useFocusEffect(
@@ -151,6 +153,12 @@ export default function ScanScreen() {
   );
 
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const stockQty = useMemo(() => {
+    if (!stockKnown) return undefined;
+    const totals = new Map<string, number>();
+    for (const row of stockRows) totals.set(row.product_id, (totals.get(row.product_id) ?? 0) + row.qty);
+    return (id: string) => totals.get(id) ?? 0;
+  }, [stockRows, stockKnown]);
   const grades = useMemo(() => gradeList(recognition.data.terms), [recognition.data.terms]);
   const standard = useMemo(
     () => defaultGradeTerm(recognition.data.terms, recognition.data.defaultGradeId),
@@ -650,6 +658,7 @@ export default function ScanScreen() {
               products={products}
               dict={recognition.dict}
               startCategory={readCategory}
+              stockQty={stockQty}
               onPick={(p) => choose(p, !!lookedUp)}
             />
           </Card>

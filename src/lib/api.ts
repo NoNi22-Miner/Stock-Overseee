@@ -124,15 +124,21 @@ const STOCK_COLS =
   'product_id, barcode, product_name, unit, min_stock, location_id, location_code, location_name, qty, is_low';
 
 export async function stockAtLocation(locationId: string, search = ''): Promise<StockRow[]> {
-  let q = supabase
-    .from('stock_overview')
-    .select(STOCK_COLS)
-    .eq('location_id', locationId)
-    .order('product_name')
-    .limit(1000);
   const s = search.trim();
-  if (s) q = q.or(`product_name.ilike.%${escapeLike(s)}%,barcode.ilike.%${escapeLike(s)}%`);
-  return check(await q).map(normalizeStock);
+  // Every product at this location, including qty 0. The stock list hides those until a search;
+  // a single page of 1000 would drop later names once the catalog is large.
+  const rows = await allRows<StockRow>((from, to) => {
+    let q = supabase
+      .from('stock_overview')
+      .select(STOCK_COLS)
+      .eq('location_id', locationId)
+      .order('product_name')
+      .order('product_id')
+      .range(from, to);
+    if (s) q = q.or(`product_name.ilike.%${escapeLike(s)}%,barcode.ilike.%${escapeLike(s)}%`);
+    return q;
+  });
+  return rows.map(normalizeStock);
 }
 
 export async function stockForProduct(productId: string): Promise<StockRow[]> {
@@ -532,5 +538,13 @@ export async function setNotifyChanges(on: boolean) {
 
 /** All stock rows the member may see (every product × their locations), for the offline copy. */
 export async function listMyStock(): Promise<StockRow[]> {
-  return check(await supabase.from('stock_overview').select(STOCK_COLS).limit(10000)).map(normalizeStock);
+  const rows = await allRows<StockRow>((from, to) =>
+    supabase
+      .from('stock_overview')
+      .select(STOCK_COLS)
+      .order('product_id')
+      .order('location_id')
+      .range(from, to),
+  );
+  return rows.map(normalizeStock);
 }
