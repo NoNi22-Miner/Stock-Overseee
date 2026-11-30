@@ -1,7 +1,7 @@
 import type { Session } from '@supabase/supabase-js';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
-import { registerDevice } from './device';
+import { deviceGateFrom, registerDevice } from './device';
 import { cacheGet, cacheSet, isNetworkError, setOfflineScope } from './offline';
 import { FREE_INFO, getPlanInfo, type PlanInfo } from './plan';
 import { registerForPush, unregisterPush, watchPushToken } from './push';
@@ -31,7 +31,7 @@ type AuthState = {
   /** The team's plan, limits and what is locked. */
   plan: PlanInfo;
   /** Set when this sign-in must replace the Team Leader's bound device, or was signed out. */
-  deviceGate: null | 'replace' | 'revoked';
+  deviceGate: null | 'replace' | 'revoked' | 'bound';
   confirmReplaceDevice: () => Promise<void>;
   reloadProfile: () => Promise<void>;
   signOut: () => Promise<void>;
@@ -68,7 +68,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [myLocations, setMyLocations] = useState<string[]>([]);
   const [plan, setPlan] = useState<PlanInfo>(FREE_INFO);
   const [profileError, setProfileError] = useState<string | null>(null);
-  const [deviceGate, setDeviceGate] = useState<null | 'replace' | 'revoked'>(null);
+  const [deviceGate, setDeviceGate] = useState<null | 'replace' | 'revoked' | 'bound'>(null);
 
   useEffect(() => {
     supabase.auth.getSession().then(({ data }) => {
@@ -138,7 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const active = !!profile?.role && profile.is_active;
   const confirmReplaceDevice = useCallback(async () => {
     const result = await registerDevice(true);
-    setDeviceGate(result.ok ? null : result.code === 'revoked' ? 'revoked' : 'replace');
+    setDeviceGate(deviceGateFrom(result));
   }, []);
   useEffect(() => {
     if (!active) {
@@ -150,7 +150,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       registerDevice(false)
         .then((result) => {
           if (stop) return;
-          setDeviceGate(result.ok ? null : result.code === 'revoked' ? 'revoked' : 'replace');
+          setDeviceGate(deviceGateFrom(result));
         })
         .catch(() => {});
     };

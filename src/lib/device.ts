@@ -55,7 +55,17 @@ export async function coarsePlace(): Promise<string | null> {
   }
 }
 
-export type DeviceGate = { ok: true } | { ok: false; code: 'replace_required' | 'revoked' } | { ok: true; offline: true };
+export type DeviceGate =
+  | { ok: true }
+  | { ok: false; code: 'replace_required' | 'revoked' | 'bound_elsewhere' }
+  | { ok: true; offline: true };
+
+export function deviceGateFrom(result: DeviceGate): null | 'replace' | 'revoked' | 'bound' {
+  if (result.ok) return null;
+  if (result.code === 'revoked') return 'revoked';
+  if (result.code === 'replace_required') return 'replace';
+  return 'bound';
+}
 
 export async function registerDevice(replace = false): Promise<DeviceGate> {
   const key = await loadDeviceKey();
@@ -75,13 +85,21 @@ export async function registerDevice(replace = false): Promise<DeviceGate> {
   }
   const row = (data ?? {}) as { ok?: boolean; code?: string };
   if (row.ok) return { ok: true };
-  if (row.code === 'replace_required' || row.code === 'revoked') return { ok: false, code: row.code };
+  if (row.code === 'replace_required' || row.code === 'revoked' || row.code === 'bound_elsewhere') {
+    return { ok: false, code: row.code };
+  }
   return { ok: true };
 }
 
 export async function releaseOwnerDevice() {
   const key = await loadDeviceKey();
   const { error } = await supabase.rpc('release_owner_device', { p_device_key: key });
+  if (error) throw new Error(error.message);
+}
+
+/** Team Leader: clear a member's phone so their next sign-in can bind a new one. */
+export async function releaseMemberDevice(userId: string) {
+  const { error } = await supabase.rpc('release_member_device', { p_user_id: userId });
   if (error) throw new Error(error.message);
 }
 
@@ -103,14 +121,19 @@ export type MemberDevice = {
   signed_in_at: string;
   last_seen_at: string;
   revoked_at: string | null;
-  profiles: { display_name: string | null; role: string | null; user_code: string | null } | null;
+  profiles: {
+    display_name: string | null;
+    role: string | null;
+    user_code: string | null;
+    bound_device_key: string | null;
+  } | null;
 };
 
 export async function listDevices(): Promise<MemberDevice[]> {
   const { data, error } = await supabase
     .from('member_devices')
     .select(
-      'id, user_id, device_key, model, os_name, os_version, app_version, ip, place, signed_in_at, last_seen_at, revoked_at, profiles(display_name, role, user_code)',
+      'id, user_id, device_key, model, os_name, os_version, app_version, ip, place, signed_in_at, last_seen_at, revoked_at, profiles(display_name, role, user_code, bound_device_key)',
     )
     .order('last_seen_at', { ascending: false });
   if (error) throw new Error(error.message);

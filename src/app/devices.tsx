@@ -3,7 +3,14 @@ import { useCallback, useState } from 'react';
 import { Alert, ScrollView, View } from 'react-native';
 import { Button, Card, styles, Text } from '../components/ui';
 import { useAuth, useRole } from '../lib/auth';
-import { currentDeviceKey, listDevices, releaseOwnerDevice, revokeDevice, type MemberDevice } from '../lib/device';
+import {
+  currentDeviceKey,
+  listDevices,
+  releaseMemberDevice,
+  releaseOwnerDevice,
+  revokeDevice,
+  type MemberDevice,
+} from '../lib/device';
 import { can, ROLE_LABEL, type Role } from '../lib/roles';
 import { colors } from '../lib/theme';
 
@@ -18,6 +25,7 @@ function person(d: MemberDevice) {
   return {
     name: p?.display_name || p?.user_code || 'Member',
     role: role ?? '',
+    bound: p?.bound_device_key ?? null,
   };
 }
 
@@ -58,9 +66,9 @@ export default function DevicesScreen() {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={[styles.pad, { paddingBottom: 40 }]}>
       <Text style={styles.muted}>
-        The Team Leader account is bound to one device. A new phone is asked to replace that device before it can
-        change stock. Replacing it signs the other phone out. If the bound phone is lost, sign in on the new phone
-        with the same password and choose Replace. That is the way back in.
+        Every account stays on one phone. The first sign-in binds it. Another phone is blocked until you release
+        that account here. Your own Team Leader phone can still be replaced: sign in on the new phone and choose
+        Replace, or release it below and sign out.
       </Text>
       <Text style={styles.muted}>
         Place is the city and country of the network address at sign-in. The app does not ask for GPS and does not
@@ -72,11 +80,13 @@ export default function DevicesScreen() {
       {active.map((d) => {
         const who = person(d);
         const here = d.device_key === mine;
+        const bound = who.bound != null && who.bound === d.device_key;
         return (
           <Card key={d.id} style={{ gap: 4 }}>
             <Text style={styles.title}>
               {who.name}
               {who.role ? ` · ${who.role}` : ''}
+              {bound ? ' · bound device' : ''}
               {here ? ' · this device' : ''}
             </Text>
             <Text style={{ color: colors.text }}>
@@ -88,7 +98,39 @@ export default function DevicesScreen() {
             <Text style={styles.muted}>Last active {when(d.last_seen_at)}</Text>
             <Text style={styles.muted}>{d.place ? `Near ${d.place}` : 'Place unknown'}</Text>
             {!!d.ip && <Text style={styles.muted}>Network {d.ip}</Text>}
-            {!here && (
+            {bound && !here && (
+              <Button
+                title="Release so they can use a new phone"
+                variant="outline"
+                color={colors.out}
+                loading={busy === d.user_id}
+                onPress={() => {
+                  Alert.alert(
+                    'Release this account?',
+                    `${who.name} will be signed out. Their next sign-in, on any phone, becomes the bound device.`,
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Release',
+                        style: 'destructive',
+                        onPress: async () => {
+                          setBusy(d.user_id);
+                          try {
+                            await releaseMemberDevice(d.user_id);
+                            load();
+                          } catch (e) {
+                            Alert.alert('Could not release', (e as Error).message);
+                          } finally {
+                            setBusy(null);
+                          }
+                        },
+                      },
+                    ],
+                  );
+                }}
+              />
+            )}
+            {!here && !bound && (
               <Button
                 title="Sign out this device"
                 variant="outline"
@@ -149,12 +191,48 @@ export default function DevicesScreen() {
       {revoked.length > 0 && <Text style={[styles.title, { marginTop: 8 }]}>Signed out</Text>}
       {revoked.map((d) => {
         const who = person(d);
+        const bound = who.bound != null && who.bound === d.device_key;
         return (
-          <Card key={d.id} style={{ gap: 2, opacity: 0.75 }}>
-            <Text style={styles.title}>{who.name}</Text>
+          <Card key={d.id} style={{ gap: 4, opacity: 0.85 }}>
+            <Text style={styles.title}>
+              {who.name}
+              {bound ? ' · bound device' : ''}
+            </Text>
             <Text style={styles.muted}>
               {[d.model, d.os_name].filter(Boolean).join(' · ') || 'Unknown device'} · signed out {when(d.revoked_at)}
             </Text>
+            {bound && d.device_key !== mine && (
+              <Button
+                title="Release so they can use a new phone"
+                variant="outline"
+                color={colors.out}
+                loading={busy === d.user_id}
+                onPress={() => {
+                  Alert.alert(
+                    'Release this account?',
+                    `${who.name} can sign in on a new phone. That sign-in becomes the bound device.`,
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Release',
+                        style: 'destructive',
+                        onPress: async () => {
+                          setBusy(d.user_id);
+                          try {
+                            await releaseMemberDevice(d.user_id);
+                            load();
+                          } catch (e) {
+                            Alert.alert('Could not release', (e as Error).message);
+                          } finally {
+                            setBusy(null);
+                          }
+                        },
+                      },
+                    ],
+                  );
+                }}
+              />
+            )}
           </Card>
         );
       })}

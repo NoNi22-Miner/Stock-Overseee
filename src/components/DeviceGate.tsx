@@ -47,6 +47,22 @@ export function ReplaceDeviceGate({
   );
 }
 
+/** A member's account is already registered on a different phone. Only the Team Leader can release it. */
+export function BoundElsewhereGate({ onSignOut }: { onSignOut: () => Promise<void> }) {
+  return (
+    <View style={[styles.screen, styles.pad, { justifyContent: 'center' }]}>
+      <Card style={{ gap: 10 }}>
+        <Text style={styles.title}>This account is registered to another device</Text>
+        <Text style={{ color: colors.text }}>
+          Each account stays on one phone. Ask the Team Leader to release it in Device Controller, then sign in on
+          this phone.
+        </Text>
+        <Button title="Sign out" onPress={() => onSignOut()} />
+      </Card>
+    </View>
+  );
+}
+
 export function RevokedDeviceGate({ onSignOut }: { onSignOut: () => Promise<void> }) {
   return (
     <View style={[styles.screen, styles.pad, { justifyContent: 'center' }]}>

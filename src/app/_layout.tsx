@@ -3,7 +3,7 @@ import { DarkTheme, DefaultTheme, router, Stack, ThemeProvider } from 'expo-rout
 import { useEffect } from 'react';
 import { StatusBar } from 'expo-status-bar';
 import { ActivityIndicator, Platform, View } from 'react-native';
-import { ReplaceDeviceGate, RevokedDeviceGate } from '../components/DeviceGate';
+import { BoundElsewhereGate, ReplaceDeviceGate, RevokedDeviceGate } from '../components/DeviceGate';
 import { AuthProvider, useAuth } from '../lib/auth';
 import { BrandProvider, takePendingRoute } from '../lib/brand';
 import { routeForNotification } from '../lib/push';
@@ -94,6 +94,11 @@ function RootStack() {
       {hasAccess && deviceGate === 'revoked' && (
         <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
           <RevokedDeviceGate onSignOut={signOut} />
+        </View>
+      )}
+      {hasAccess && deviceGate === 'bound' && (
+        <View style={{ position: 'absolute', top: 0, left: 0, right: 0, bottom: 0 }}>
+          <BoundElsewhereGate onSignOut={signOut} />
         </View>
       )}
     </>
