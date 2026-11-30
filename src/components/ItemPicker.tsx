@@ -30,11 +30,17 @@ export function ItemPicker({
   dict,
   onPick,
   startCategory = null,
+  stockQty,
 }: {
   products: Product[];
   dict: Dictionary;
   onPick: (p: Product) => void;
   startCategory?: string | null;
+  /**
+   * Total qty for an item. When given, items at 0 stay off the tap list until the filter
+   * box is used, so a stock-in can still pick an empty item by name.
+   */
+  stockQty?: (productId: string) => number;
 }) {
   const [categoryId, setCategoryId] = useState<string | null>(startCategory);
   const [picked, setPicked] = useState<Partial<Record<Facet, string>>>({});
@@ -42,22 +48,30 @@ export function ItemPicker({
 
   const active = useMemo(() => products.filter((p) => p.is_active), [products]);
   const q = words.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const inCategory = active.filter(
+  const searching = q.length > 0;
+  const hasQty = (p: Product) => stockQty == null || stockQty(p.id) !== 0;
+  const inCategoryAll = active.filter(
     (p) =>
       (!categoryId || p.category_id === categoryId) &&
       q.every((w) => p.name.toLowerCase().includes(w) || p.barcode.toLowerCase().includes(w)),
   );
+  const inCategory = searching ? inCategoryAll : inCategoryAll.filter(hasQty);
   const matches = (p: Product, except?: Facet) =>
     FACETS.every(({ key }) => key === except || !picked[key] || values(p, key).includes(picked[key]!));
   const shown = inCategory
     .filter((p) => matches(p))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+  const hiddenZero = searching ? 0 : inCategoryAll.filter((p) => matches(p) && !hasQty(p)).length;
 
   const categoryCounts = useMemo(() => {
     const n = new Map<string, number>();
-    for (const p of active) if (p.category_id) n.set(p.category_id, (n.get(p.category_id) ?? 0) + 1);
+    for (const p of active) {
+      if (!p.category_id) continue;
+      if (!searching && stockQty && stockQty(p.id) === 0) continue;
+      n.set(p.category_id, (n.get(p.category_id) ?? 0) + 1);
+    }
     return n;
-  }, [active]);
+  }, [active, searching, stockQty]);
   const categories = [...dict.categoryById.values()]
     .filter((c) => categoryCounts.has(c.id))
     .sort((a, b) => a.name.localeCompare(b.name));
@@ -142,6 +156,7 @@ export function ItemPicker({
       <Text style={styles.muted}>
         {shown.length} item{shown.length === 1 ? '' : 's'}
         {shown.length > 30 ? ' · showing 30, narrow down above' : ''}
+        {hiddenZero > 0 ? ` · ${hiddenZero} with 0 stock hidden` : ''}
       </Text>
       {shown.slice(0, 30).map((p) => (
         <Pressable
@@ -154,6 +169,9 @@ export function ItemPicker({
           <Text style={styles.muted}>
             {p.barcode} · {p.unit}
           </Text>
+          {stockQty && stockQty(p.id) === 0 && (
+            <Text style={{ color: colors.out, fontWeight: '700' }}>0 in stock</Text>
+          )}
         </Pressable>
       ))}
     </View>

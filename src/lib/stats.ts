@@ -1,4 +1,4 @@
-import { listCategories, listProducts } from './api';
+import { listCategories, listProducts, lowStockByProduct } from './api';
 import { supabase } from './supabase';
 import type { Category, Product } from './types';
 
@@ -56,28 +56,34 @@ type DailyRow = {
   moves: number | string;
 };
 
+/** One row per product per day. The server returns at most 1000 rows unless this pages. */
+async function movementDaily(fromIso: string, toIso: string, tz: string): Promise<DailyRow[]> {
+  const out: DailyRow[] = [];
+  for (let start = 0; ; start += 1000) {
+    const res = await supabase
+      .rpc('movement_daily', { p_from: fromIso, p_to: toIso, p_tz: tz })
+      .order('day')
+      .order('product_id')
+      .range(start, start + 999);
+    if (res.error) throw new Error(res.error.message);
+    const rows = (res.data ?? []) as DailyRow[];
+    out.push(...rows);
+    if (rows.length < 1000) return out;
+  }
+}
+
 /** Movement for one calendar month (the dashboard "resets" every month). */
 export async function loadMonthStats(year: number, month: number): Promise<MonthStats> {
   const from = new Date(year, month, 1);
   const to = new Date(year, month + 1, 1);
   const daysInMonth = new Date(year, month + 1, 0).getDate();
 
-  const [daily, products, lowRes, categories] = await Promise.all([
-    supabase.rpc('movement_daily', {
-      p_from: from.toISOString(),
-      p_to: to.toISOString(),
-      p_tz: deviceTimeZone(),
-    }),
+  const [dailyRows, products, lowByProduct, categories] = await Promise.all([
+    movementDaily(from.toISOString(), to.toISOString(), deviceTimeZone()),
     listProducts(),
-    supabase.from('stock_overview').select('product_id').eq('is_low', true),
+    lowStockByProduct(),
     listCategories(),
   ]);
-  if (daily.error) throw new Error(daily.error.message);
-  if (lowRes.error) throw new Error(lowRes.error.message);
-  const lowByProduct: Record<string, number> = {};
-  for (const r of (lowRes.data ?? []) as { product_id: string }[]) {
-    lowByProduct[r.product_id] = (lowByProduct[r.product_id] ?? 0) + 1;
-  }
 
   const byId = new Map<string, ItemStats>();
   for (const p of products) {
@@ -89,7 +95,7 @@ export async function loadMonthStats(year: number, month: number): Promise<Month
   }
 
   const allDays = Array.from({ length: daysInMonth }, empty);
-  for (const r of (daily.data ?? []) as DailyRow[]) {
+  for (const r of dailyRows) {
     const item = byId.get(r.product_id);
     const dayIndex = Number(r.day.slice(8, 10)) - 1;
     if (!item || dayIndex < 0 || dayIndex >= daysInMonth) continue;

@@ -94,19 +94,38 @@ export default function StockScreen() {
     return list.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   }, [rows, products, dict]);
 
-  // Every word typed must be in the name or code, in any order.
-  const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = groups.filter(
-    (g) =>
-      (!lowOnly || g.low) &&
-      words.every(
-        (w) =>
-          g.name.toLowerCase().includes(w) ||
-          g.versions.some(
-            (v) => v.row.product_name.toLowerCase().includes(w) || v.row.barcode.toLowerCase().includes(w),
-          ),
-      ),
-  );
+  // Qty 0 stays off this location's list until a search. Low stock still shows an empty item
+  // that is at or below its minimum, because that filter exists to find those.
+  const { shown, hiddenZero } = useMemo(() => {
+    const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    const searching = words.length > 0;
+    const list: Group[] = [];
+    let hiddenZero = 0;
+    for (const g of groups) {
+      const matches =
+        (!lowOnly || g.low) &&
+        words.every(
+          (w) =>
+            g.name.toLowerCase().includes(w) ||
+            g.versions.some(
+              (v) => v.row.product_name.toLowerCase().includes(w) || v.row.barcode.toLowerCase().includes(w),
+            ),
+        );
+      if (!matches) continue;
+      const versions = g.versions.filter((v) => v.row.qty !== 0 || searching || (lowOnly && v.row.is_low));
+      if (versions.length === 0) {
+        hiddenZero += 1;
+        continue;
+      }
+      list.push({
+        ...g,
+        versions,
+        qty: versions.reduce((n, v) => n + v.row.qty, 0),
+        low: versions.some((v) => v.row.is_low),
+      });
+    }
+    return { shown: list, hiddenZero };
+  }, [groups, search, lowOnly]);
   const lowHere = locationId ? (lowCounts[locationId] ?? 0) : 0;
 
   return (
@@ -130,6 +149,7 @@ export default function StockScreen() {
           />
           <Text style={styles.muted}>
             {shown.length} item{shown.length === 1 ? '' : 's'}
+            {hiddenZero > 0 ? ` · ${hiddenZero} with 0 stock hidden` : ''}
           </Text>
         </View>
         {error && <Text style={{ color: colors.out }}>{error}</Text>}
@@ -141,7 +161,17 @@ export default function StockScreen() {
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} />}
         ListEmptyComponent={
           loading ? undefined : (
-            <Empty text={lowOnly ? 'No low-stock items here.' : 'No products yet. Add one in Products.'} />
+            <Empty
+              text={
+                lowOnly
+                  ? 'No low-stock items here.'
+                  : hiddenZero > 0
+                    ? 'Nothing in stock here. Search to find items at 0.'
+                    : search.trim()
+                      ? 'No items found.'
+                      : 'No products yet. Add one in Products.'
+              }
+            />
           )
         }
         renderItem={({ item }) =>
@@ -174,13 +204,18 @@ export default function StockScreen() {
                         paddingVertical: 3,
                         borderRadius: 8,
                         borderWidth: 1,
-                        borderColor: row.is_low ? colors.warn : colors.border,
+                        borderColor: row.qty === 0 ? colors.out : row.is_low ? colors.warn : colors.border,
                       }}
                     >
                       <Text style={{ color: colors.muted, fontWeight: '700', fontSize: fs(12) }}>
                         {gradeShort(grade, dict)}
                       </Text>
-                      <Text style={{ color: row.is_low ? colors.warn : colors.text, fontWeight: '800' }}>
+                      <Text
+                        style={{
+                          color: row.qty === 0 ? colors.out : row.is_low ? colors.warn : colors.text,
+                          fontWeight: '800',
+                        }}
+                      >
                         {formatQty(row.qty)}
                       </Text>
                     </View>
@@ -193,9 +228,16 @@ export default function StockScreen() {
                       {gradeShort(v.grade, dict)}: {v.note}
                     </Text>
                   ))}
+                {item.qty === 0 && <Text style={{ color: colors.out, fontWeight: '700' }}>0 in stock</Text>}
                 {item.low && <Text style={{ color: colors.warn, fontWeight: '700' }}>Low stock</Text>}
               </View>
-              <Text style={{ fontSize: fs(22), fontWeight: '800', color: item.low ? colors.warn : colors.text }}>
+              <Text
+                style={{
+                  fontSize: fs(22),
+                  fontWeight: '800',
+                  color: item.qty === 0 ? colors.out : item.low ? colors.warn : colors.text,
+                }}
+              >
                 {formatQty(item.qty)}
                 <Text style={styles.muted}> {item.unit}</Text>
               </Text>
@@ -225,9 +267,16 @@ function OneItem({ row, note }: { row: StockRow; note: string | null }) {
           {row.min_stock > 0 ? `  ·  min ${formatQty(row.min_stock)}` : ''}
         </Text>
         {note && <Text style={styles.muted}>Remark: {note}</Text>}
+        {row.qty === 0 && <Text style={{ color: colors.out, fontWeight: '700' }}>0 in stock</Text>}
         {row.is_low && <Text style={{ color: colors.warn, fontWeight: '700' }}>Low stock</Text>}
       </View>
-      <Text style={{ fontSize: fs(22), fontWeight: '800', color: row.is_low ? colors.warn : colors.text }}>
+      <Text
+        style={{
+          fontSize: fs(22),
+          fontWeight: '800',
+          color: row.qty === 0 ? colors.out : row.is_low ? colors.warn : colors.text,
+        }}
+      >
         {formatQty(row.qty)}
         <Text style={styles.muted}> {row.unit}</Text>
       </Text>

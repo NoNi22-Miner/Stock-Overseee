@@ -17,7 +17,15 @@ import { LocationPicker } from '../../components/LocationPicker';
 import { RecentMoves, isRepeatable, type RecentFilter } from '../../components/RecentMoves';
 import { describeMove } from '../../components/HistoryList';
 import { Button, Card, Chip, Field, styles, Text } from '../../components/ui';
-import { formatQty, listHistory, listLocations, listMyStock, listProducts, recordAdjustment } from '../../lib/api';
+import {
+  formatQty,
+  listHistory,
+  listLocations,
+  listMyStock,
+  listProducts,
+  recordAdjustment,
+  stockForProducts,
+} from '../../lib/api';
 import { useAuth, useMoveAccess, useRole } from '../../lib/auth';
 import {
   defaultGradeTerm,
@@ -61,6 +69,7 @@ export default function ScanScreen() {
   const [locations, setLocations] = useState<Location[]>([]);
   const [products, setProducts] = useState<Product[]>([]);
   const [stockRows, setStockRows] = useState<StockRow[]>([]);
+  const [stockKnown, setStockKnown] = useState(false);
   const [syncedAt, setSyncedAt] = useState<string | null>(null);
   const [fromCache, setFromCache] = useState(false);
 
@@ -95,6 +104,13 @@ export default function ScanScreen() {
   const [recentFilter, setRecentFilter] = useState<RecentFilter>('all');
   const [width, setWidth] = useState(0);
   const scrollRef = useRef<ScrollViewInstance>(null);
+  const fromRef = useRef(fromId);
+  fromRef.current = fromId;
+  /** Item and grade on the form. A late stock refresh must not rewrite a different pick. */
+  const selection = useRef<{ productId: string | null; grade: string | null }>({ productId: null, grade: null });
+  /** Last quantity the form filled in. A refresh replaces it only when the person has not typed. */
+  const autoQty = useRef<string | null>(null);
+  const stockToken = useRef(0);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
   // Text that found nothing; looked up again when coming back from "Register product".
   const unknownCode = useRef<string | null>(null);
@@ -117,6 +133,7 @@ export default function ScanScreen() {
     setStockRows(s.value);
     setSyncedAt(s.at);
     setFromCache(s.fromCache);
+    setStockKnown(true);
   }, []);
 
   useFocusEffect(
@@ -151,6 +168,12 @@ export default function ScanScreen() {
   );
 
   const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const stockQty = useMemo(() => {
+    if (!stockKnown) return undefined;
+    const totals = new Map<string, number>();
+    for (const row of stockRows) totals.set(row.product_id, (totals.get(row.product_id) ?? 0) + row.qty);
+    return (id: string) => totals.get(id) ?? 0;
+  }, [stockRows, stockKnown]);
   const grades = useMemo(() => gradeList(recognition.data.terms), [recognition.data.terms]);
   const standard = useMemo(
     () => defaultGradeTerm(recognition.data.terms, recognition.data.defaultGradeId),
@@ -202,6 +225,58 @@ export default function ScanScreen() {
     [product, gradeId, versionStock],
   );
 
+  /** Ids whose on-screen quantities this pick shows (this item and its other grades). */
+  function itemStockIds(p: Product): string[] {
+    const ids = [p.id];
+    if (!p.structured) return ids;
+    const key = familyKey(p);
+    for (const x of products) {
+      if (x.id !== p.id && x.is_active && x.structured && familyKey(x) === key) ids.push(x.id);
+    }
+    return ids;
+  }
+
+  /**
+   * Replace this item's rows with a fresh read. The list copy can be stale, and a missing
+   * row is shown as 0, which blocks Stock Out and Transfer. The adjust box is updated only
+   * while it still holds the number the form filled in.
+   */
+  function refreshPickedStock(p: Product) {
+    const ids = itemStockIds(p);
+    const token = ++stockToken.current;
+    stockForProducts(ids)
+      .then((fresh) => {
+        if (stockToken.current !== token) return;
+        setStockRows((prev) => [...prev.filter((s) => !ids.includes(s.product_id)), ...fresh]);
+        const held = autoQty.current;
+        const sel = selection.current;
+        if (held == null || sel.productId !== p.id) return;
+        const next = formatQty(versionStockFrom(fresh, p, sel.grade, fromRef.current));
+        autoQty.current = next;
+        setQty((cur) => (cur === held ? next : cur));
+      })
+      .catch(() => {});
+  }
+
+  function versionStockFrom(rows: StockRow[], p: Product, grade: string | null, locationId: string | null) {
+    if (!locationId) return 0;
+    const v = findVersion(p, grade);
+    const key = familyKey(p);
+    const saved = v ? (rows.find((s) => s.product_id === v.id && s.location_id === locationId)?.qty ?? 0) : 0;
+    const waiting = queue
+      .filter((q) => q.status === 'pending' && queuedTo(q, v?.id ?? null, key, grade))
+      .reduce(
+        (n, q) => n + (q.to_id === locationId && q.kind === 'IN' ? q.qty : 0) - (q.from_id === locationId ? q.qty : 0),
+        0,
+      );
+    return saved + waiting;
+  }
+
+  function setAutoQty(next: string) {
+    autoQty.current = next;
+    setQty(next);
+  }
+
   /**
    * Use this item. `grade` is the grade the name assigned (a grade in the text, or a recognition
    * entry). Leave it out to use the grade already stored for this lookup. A structured item with
@@ -216,12 +291,19 @@ export default function ScanScreen() {
     setProduct(p);
     setGradeId(g);
     unknownCode.current = null;
-    setQty(mode === 'ADJUST' ? formatQty(versionStock(p, g, fromId)) : '1');
+    selection.current = { productId: p.id, grade: g };
+    if (mode === 'ADJUST') setAutoQty(formatQty(versionStock(p, g, fromId)));
+    else {
+      autoQty.current = null;
+      setQty('1');
+    }
+    refreshPickedStock(p);
   }
 
   function chooseGrade(g: string | null) {
+    selection.current = { productId: selection.current.productId, grade: g };
     setGradeId(g);
-    if (product && mode === 'ADJUST') setQty(formatQty(versionStock(product, g, fromId)));
+    if (product && mode === 'ADJUST') setAutoQty(formatQty(versionStock(product, g, fromId)));
   }
 
   /** Exact barcode / code first; then up to five items, each line graded on its own. */
@@ -246,6 +328,9 @@ export default function ScanScreen() {
     if (hits.length === 1) {
       choose(hits[0].product, false, hits[0].gradeId);
     } else if (hits.length > 1) {
+      stockToken.current += 1;
+      selection.current = { productId: null, grade: null };
+      autoQty.current = null;
       setProduct(null);
       setPickFor(text);
       unknownCode.current = null;
@@ -253,6 +338,9 @@ export default function ScanScreen() {
       const mapped = mappedGradeId(parts, recognition.dict);
       choose(found[0].product, false, mapped);
     } else {
+      stockToken.current += 1;
+      selection.current = { productId: null, grade: null };
+      autoQty.current = null;
       setProduct(null);
       setPickFor(found.length ? text : null);
       unknownCode.current = found.length ? null : text;
@@ -261,6 +349,9 @@ export default function ScanScreen() {
 
   function reset() {
     unknownCode.current = null;
+    stockToken.current += 1;
+    selection.current = { productId: null, grade: null };
+    autoQty.current = null;
     setPickFor(null);
     setPicker(false);
     setCode('');
@@ -290,12 +381,17 @@ export default function ScanScreen() {
     setMode(k);
     // Stock In must go into one of my own locations.
     if (k === 'IN' && !canUse(toId)) setToId(mine[0]?.id ?? null);
-    setQty(k === 'ADJUST' ? formatQty(stockAt(fromId)) : '1');
+    if (k === 'ADJUST') setAutoQty(formatQty(stockAt(fromId)));
+    else {
+      autoQty.current = null;
+      setQty('1');
+    }
   }
 
   function chooseFrom(id: string) {
     setFromId(id);
-    if (isAdjust) setQty(formatQty(stockAt(id)));
+    fromRef.current = id;
+    if (isAdjust) setAutoQty(formatQty(stockAt(id)));
   }
 
   // The version that is moved: the item itself, another grade of it, or one not made yet (null).
@@ -422,14 +518,20 @@ export default function ScanScreen() {
     setNote('');
     if (canRedo(m)) {
       setMode(m.kind);
-      if (m.from_location_id) setFromId(m.from_location_id);
+      if (m.from_location_id) {
+        setFromId(m.from_location_id);
+        fromRef.current = m.from_location_id;
+      }
       if (m.to_location_id) setToId(m.to_location_id);
       setProduct(p);
       setGradeId(p.grade_id);
+      selection.current = { productId: p.id, grade: p.grade_id };
+      autoQty.current = null;
       setReadGrade(null);
       setNameGrade(null);
       setQty(formatQty(m.qty));
       setMessage(null);
+      refreshPickedStock(p);
     } else {
       choose(p); // only the product: that move can't be redone as it was
       setMessage({ ok: true, text: `${p.name} selected. Pick the type and quantity.` });
@@ -438,7 +540,7 @@ export default function ScanScreen() {
   }
 
   /** Do a recent move again as it was, after a confirm. */
-  function repeatMove(m: MovementRow) {
+  async function repeatMove(m: MovementRow) {
     if (!canRedo(m)) {
       Alert.alert('Cannot repeat', 'You are not allowed to do this move at these locations.');
       return;
@@ -448,7 +550,16 @@ export default function ScanScreen() {
       Alert.alert('Cannot repeat', `${m.product_name} is no longer an active product.`);
       return;
     }
-    const have = m.from_location_id != null ? versionStock(p, p.grade_id, m.from_location_id) : Infinity;
+    let have = m.from_location_id != null ? versionStock(p, p.grade_id, m.from_location_id) : Infinity;
+    if (m.from_location_id != null) {
+      try {
+        const fresh = await stockForProducts([p.id]);
+        setStockRows((prev) => [...prev.filter((s) => s.product_id !== p.id), ...fresh]);
+        have = versionStockFrom(fresh, p, p.grade_id, m.from_location_id);
+      } catch {
+        // The copy already on this phone is the best we have while offline.
+      }
+    }
     if (m.qty > have) {
       Alert.alert('Not enough stock', `Only ${formatQty(have)} ${p.unit} at ${m.from_code}.`);
       return;
@@ -650,6 +761,7 @@ export default function ScanScreen() {
               products={products}
               dict={recognition.dict}
               startCategory={readCategory}
+              stockQty={stockQty}
               onPick={(p) => choose(p, !!lookedUp)}
             />
           </Card>

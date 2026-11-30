@@ -2,7 +2,7 @@ import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, ScrollView, TextInput, View } from 'react-native';
 import { Button, Chip, Empty, styles, Text } from '../../components/ui';
-import { formatQty, listCategories, listProducts } from '../../lib/api';
+import { formatQty, listCategories, listMyStock, listProducts } from '../../lib/api';
 import { useRole } from '../../lib/auth';
 import { can } from '../../lib/roles';
 import { colors, fs } from '../../lib/theme';
@@ -20,14 +20,27 @@ export default function ProductsScreen() {
   const [search, setSearch] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Total qty across the locations this person can see. Null until that load succeeds. */
+  const [qtyById, setQtyById] = useState<Map<string, number> | null>(null);
 
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const [p, c] = await Promise.all([listProducts(), listCategories()]);
+      const [p, c, stock] = await Promise.all([
+        listProducts(),
+        listCategories(),
+        listMyStock().catch(() => null),
+      ]);
       setProducts(p);
       setCategories(c);
+      if (!stock) {
+        setQtyById(null);
+      } else {
+        const map = new Map<string, number>();
+        for (const row of stock) map.set(row.product_id, (map.get(row.product_id) ?? 0) + row.qty);
+        setQtyById(map);
+      }
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -44,11 +57,18 @@ export default function ProductsScreen() {
   const categoryName = (id: string | null) => categories.find((c) => c.id === id)?.name ?? 'Uncategorized';
   // Every word typed must be in the name or code, in any order ("plat 10mm kp").
   const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean);
-  const shown = products.filter(
+  const searching = words.length > 0;
+  const matched = products.filter(
     (p) =>
       (category === null || (category === 'none' ? !p.category_id : p.category_id === category)) &&
       words.every((w) => p.name.toLowerCase().includes(w) || p.barcode.toLowerCase().includes(w)),
   );
+  // No location filter here, so "in stock" is the total. Until totals load, show the full list.
+  // Inactive rows are not in the stock view, so they stay in this catalog either way.
+  const isZero = (p: Product) => qtyById != null && p.is_active && (qtyById.get(p.id) ?? 0) === 0;
+  const hideZeros = qtyById != null && !searching;
+  const shown = hideZeros ? matched.filter((p) => !isZero(p)) : matched;
+  const hiddenZero = hideZeros ? matched.filter(isZero).length : 0;
 
   return (
     <View style={styles.screen}>
@@ -87,10 +107,21 @@ export default function ProductsScreen() {
         keyExtractor={(p) => p.id}
         contentContainerStyle={{ padding: 16, paddingTop: 8, gap: 8 }}
         refreshControl={<RefreshControl refreshing={loading} onRefresh={load} />}
-        ListEmptyComponent={loading ? undefined : <Empty text="No items found." />}
+        ListEmptyComponent={
+          loading ? undefined : (
+            <Empty
+              text={
+                hiddenZero > 0
+                  ? 'Nothing in stock. Search to find items at 0.'
+                  : 'No items found.'
+              }
+            />
+          )
+        }
         ListHeaderComponent={
           <Text style={styles.muted}>
             {shown.length} item{shown.length === 1 ? '' : 's'}
+            {hiddenZero > 0 ? ` · ${hiddenZero} with 0 stock hidden` : ''}
           </Text>
         }
         initialNumToRender={25}
@@ -105,6 +136,7 @@ export default function ProductsScreen() {
               {item.barcode} · {item.unit} · min {formatQty(Number(item.min_stock))}
               {item.is_active ? '' : ' · inactive'}
             </Text>
+            {isZero(item) && <Text style={{ color: colors.out, fontWeight: '700' }}>0 in stock</Text>}
             {!!item.grade_note && <Text style={styles.muted}>Remark: {item.grade_note}</Text>}
             {!item.structured && (
               <Text style={{ color: colors.warn, fontSize: fs(12), fontWeight: '700' }}>NOT STRUCTURED</Text>
