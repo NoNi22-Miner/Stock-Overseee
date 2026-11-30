@@ -25,9 +25,16 @@ function check<T>(res: { data: T | null; error: { message: string } | null }): T
 // Locations -------------------------------------------------------------------
 
 export async function listLocations(includeInactive = false): Promise<Location[]> {
-  let q = supabase.from('locations').select('id, code, name, kind, is_active, aliases').order('created_at');
-  if (!includeInactive) q = q.eq('is_active', true);
-  return check(await q);
+  return allRows<Location>((from, to) => {
+    let q = supabase
+      .from('locations')
+      .select('id, code, name, kind, is_active, aliases')
+      .order('created_at')
+      .order('id')
+      .range(from, to);
+    if (!includeInactive) q = q.eq('is_active', true);
+    return q;
+  });
 }
 
 export async function addLocation(input: { code: string; name: string; kind: LocationKind }) {
@@ -68,8 +75,8 @@ async function allRows<T>(
 
 export async function listProducts(search = ''): Promise<Product[]> {
   const s = search.trim();
-  return allRows<Product>((from, to) => {
-    let q = supabase.from('products').select(PRODUCT_COLS).order('name').range(from, to);
+    return allRows<Product>((from, to) => {
+    let q = supabase.from('products').select(PRODUCT_COLS).order('name').order('id').range(from, to);
     if (s) q = q.or(`name.ilike.%${escapeLike(s)}%,barcode.ilike.%${escapeLike(s)}%`);
     return q;
   });
@@ -147,14 +154,43 @@ export async function stockForProduct(productId: string): Promise<StockRow[]> {
 
 export async function stockForProducts(ids: string[]): Promise<StockRow[]> {
   if (!ids.length) return [];
-  return check(await supabase.from('stock_overview').select(STOCK_COLS).in('product_id', ids)).map(normalizeStock);
+  const rows = await allRows<StockRow>((from, to) =>
+    supabase
+      .from('stock_overview')
+      .select(STOCK_COLS)
+      .in('product_id', ids)
+      .order('product_id')
+      .order('location_id')
+      .range(from, to),
+  );
+  return rows.map(normalizeStock);
 }
 
 export async function lowStockCounts(): Promise<Record<string, number>> {
-  const rows = check(await supabase.from('stock_overview').select('location_id').eq('is_low', true));
+  const rows = await listLowStock();
   const out: Record<string, number> = {};
-  for (const r of rows as { location_id: string }[]) out[r.location_id] = (out[r.location_id] ?? 0) + 1;
+  for (const r of rows) out[r.location_id] = (out[r.location_id] ?? 0) + 1;
   return out;
+}
+
+/** Locations at or below minimum, per product. Used by the home low-stock tile. */
+export async function lowStockByProduct(): Promise<Record<string, number>> {
+  const rows = await listLowStock();
+  const out: Record<string, number> = {};
+  for (const r of rows) out[r.product_id] = (out[r.product_id] ?? 0) + 1;
+  return out;
+}
+
+async function listLowStock(): Promise<{ location_id: string; product_id: string }[]> {
+  return allRows((from, to) =>
+    supabase
+      .from('stock_overview')
+      .select('location_id, product_id')
+      .eq('is_low', true)
+      .order('location_id')
+      .order('product_id')
+      .range(from, to),
+  );
 }
 
 // Movements -------------------------------------------------------------------
@@ -233,7 +269,9 @@ export async function listHistory(opts: {
 const ROLE_ORDER: Record<Role, number> = { owner: 0, oversee: 1, staff: 2, onlooker: 3 };
 
 export async function listTeam(): Promise<TeamMember[]> {
-  const rows: TeamMember[] = check(await supabase.from('team_presence').select('*'));
+  const rows = await allRows<TeamMember>((from, to) =>
+    supabase.from('team_presence').select('*').order('id').range(from, to),
+  );
   return rows.sort(
     (a, b) =>
       Number(b.online) - Number(a.online) ||
@@ -346,7 +384,9 @@ export async function saveTeamBrand(id: string, name: string, theme: TeamTheme) 
 const CATEGORY_COLS = 'id, name, aliases, size_pattern, default_unit, target_grade_id';
 
 export async function listCategories(): Promise<Category[]> {
-  return check(await supabase.from('categories').select(CATEGORY_COLS).order('name'));
+  return allRows<Category>((from, to) =>
+    supabase.from('categories').select(CATEGORY_COLS).order('name').order('id').range(from, to),
+  );
 }
 
 function listError(e: { message: string; code?: string } | null, what: string) {
@@ -378,8 +418,13 @@ export async function deleteCategory(id: string) {
 }
 
 export async function listTerms(): Promise<Term[]> {
-  return check(
-    await supabase.from('recognition_terms').select('id, kind, name, aliases, meaning, target_grade_id').order('name'),
+  return allRows<Term>((from, to) =>
+    supabase
+      .from('recognition_terms')
+      .select('id, kind, name, aliases, meaning, target_grade_id')
+      .order('name')
+      .order('id')
+      .range(from, to),
   );
 }
 
