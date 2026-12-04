@@ -41,7 +41,16 @@ export function BarcodeScanner(props: {
   /** When given, the Words mode is offered. Receives the text blocks read from the photo. */
   onText?: (blocks: string[]) => void;
   initialMode?: Mode;
+  /** Fill the parent instead of a full-screen modal, so a landscape scan can sit beside the form. */
+  embedded?: boolean;
 }) {
+  if (props.embedded) {
+    return (
+      <View style={{ flex: 1, backgroundColor: '#000' }}>
+        <ScannerBody {...props} embedded />
+      </View>
+    );
+  }
   return (
     <Modal visible={props.visible} animationType="slide" onRequestClose={props.onClose}>
       <SafeAreaProvider>
@@ -56,13 +65,17 @@ function ScannerBody({
   onScanned,
   onText,
   initialMode = 'barcode',
+  embedded = false,
 }: {
   onClose: () => void;
   onScanned: (code: string) => void;
   onText?: (blocks: string[]) => void;
   initialMode?: Mode;
+  embedded?: boolean;
 }) {
   const insets = useSafeAreaInsets();
+  const topGap = embedded ? 8 : insets.top + 8;
+  const bottomGap = (embedded ? 12 : Math.max(insets.bottom, 16)) + 56;
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
   const [mode, setMode] = useState<Mode>(onText ? initialMode : 'barcode');
@@ -178,7 +191,7 @@ function ScannerBody({
             )}
           </View>
 
-          <View style={[s.top, { top: insets.top + 8 }]}>
+          <View style={[s.top, { top: topGap }]}>
             {onText && (
               <View style={s.modeRow}>
                 {(['barcode', 'words'] as Mode[]).map((m) => (
@@ -200,14 +213,18 @@ function ScannerBody({
             )}
             <Text style={s.hint}>
               {wordsMode
-                ? 'Fit the whole item table in the frame: the numbers on the left through the quantities on the right. Up to 5 lines. Drag the corners. Turn the frame if the paper is sideways.'
+                ? view.height > 0 && view.height < 520
+                  ? 'Fit the item table in the frame. Up to 5 lines. Drag the corners.'
+                  : 'Fit the whole item table in the frame: the numbers on the left through the quantities on the right. Up to 5 lines. Drag the corners. Turn the frame if the paper is sideways.'
                 : 'Point the camera at a barcode'}
             </Text>
             {wordsMode && !ocrSupported && <Text style={s.problem}>Reading words is not supported on this device.</Text>}
             {problem && <Text style={s.problem}>{problem}</Text>}
           </View>
 
-          <View style={[s.bar, { bottom: Math.max(insets.bottom, 16) + 56 }]}>
+          <View
+            style={[s.bar, { bottom: bottomGap }, view.height > 0 && view.height < 520 && { flexWrap: 'nowrap' }]}
+          >
             <Pressable style={s.barBtn} onPress={() => setTorch((t) => !t)}>
               <Text style={s.barText}>{torch ? 'Light off' : 'Light on'}</Text>
             </Pressable>
@@ -240,14 +257,23 @@ function Handle({ style, responder }: { style: { left: number; top: number }; re
 
 /** Wide: a landscape table (No … Qty). Tall: the same table when the paper is photographed sideways. */
 function defaultWordsFrame(w: number, h: number, shape: Shape): Rect {
+  // A short preview (phone in landscape) keeps the frame above the capture row.
+  const short = h < 520;
+  const topReserve = short ? 64 : 96;
+  const bottomReserve = short ? 136 : 88;
   if (shape === 'tall') {
-    const height = h * 0.74;
+    const height = Math.min(h * 0.74, Math.max(110, h - topReserve - bottomReserve));
     const width = Math.min(w * 0.58, height * 0.5);
-    return clampRect({ left: (w - width) / 2, top: h * 0.1, width, height }, w, h);
+    return clampRect({ left: (w - width) / 2, top: topReserve, width, height }, w, h);
   }
-  const width = w * 0.94;
-  const height = Math.min(h * 0.48, Math.max(168, width * 0.55));
-  return clampRect({ left: (w - width) / 2, top: Math.max(96, (h - height) / 2 - h * 0.06), width, height }, w, h);
+  const width = w * (short ? 0.9 : 0.94);
+  const height = Math.min(
+    Math.max(110, h - topReserve - bottomReserve),
+    h * 0.48,
+    Math.max(short ? 110 : 168, width * 0.55),
+  );
+  const top = short ? topReserve : Math.max(96, (h - height) / 2 - h * 0.06);
+  return clampRect({ left: (w - width) / 2, top, width, height }, w, h);
 }
 
 function resizeCorner(start: Rect, corner: Corner, dx: number, dy: number): Rect {

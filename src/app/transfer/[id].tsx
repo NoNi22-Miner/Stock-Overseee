@@ -1,6 +1,6 @@
 import { Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from 'react-native';
 import { STATUS_LABEL, transferSummary } from '../../components/TransferCard';
 import { Button, Card, Chip, Field, styles, Text } from '../../components/ui';
 import { formatQty, getTransfer, receiveTransfer, resolveTransfer, type ResolveOutcome } from '../../lib/api';
@@ -83,7 +83,12 @@ export default function TransferScreen() {
   ];
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.pad} keyboardShouldPersistTaps="handled">
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={[styles.pad, { paddingBottom: 48 }]}
+      keyboardShouldPersistTaps="handled"
+    >
       <Stack.Screen options={{ title: `${t.from_code} → ${t.to_code}` }} />
 
       <Card>
@@ -182,5 +187,6 @@ export default function TransferScreen() {
         <Text style={styles.muted}>The sender or an Oversee / Team Leader will resolve the missing items.</Text>
       )}
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
