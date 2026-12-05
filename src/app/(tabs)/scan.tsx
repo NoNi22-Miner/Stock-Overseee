@@ -60,6 +60,13 @@ type BatchLine = {
   error?: string;
 };
 
+/** A typed list can be a little longer than one camera read (five lines). */
+const MAX_BATCH = 10;
+
+function batchLineId(p: Product, grade: string | null) {
+  return `${familyKey(p)}|${grade ?? ''}`;
+}
+
 export default function ScanScreen() {
   const role = useRole();
   const { profile, session, plan } = useAuth();
@@ -94,6 +101,8 @@ export default function ScanScreen() {
   /** More than one item from the last scan: a quantity on each line, saved together. */
   const [batch, setBatch] = useState<BatchLine[]>([]);
   const [batchNote, setBatchNote] = useState('');
+  /** Picking adds a line to the list instead of opening the single-item form. */
+  const [adding, setAdding] = useState(false);
   /** Landscape keeps the camera beside the form until it is closed. */
   const [cameraAside, setCameraAside] = useState(true);
   /** The match list came from text, and the user had to pick: remember the pick for that text. */
@@ -301,6 +310,7 @@ export default function ScanScreen() {
     setPickFor(null);
     setPicker(false);
     setBatch([]);
+    setAdding(false);
     setProduct(p);
     setGradeId(g);
     unknownCode.current = null;
@@ -336,6 +346,38 @@ export default function ScanScreen() {
       .catch(() => {});
   }
 
+  function mergeHits(rows: BatchLine[], hits: ScanHit[], replace: boolean): BatchLine[] {
+    const base = replace ? [] : rows;
+    const seen = new Set(base.map((r) => batchLineId(r.hit.product, r.hit.gradeId)));
+    const next = [...base];
+    for (const h of hits) {
+      const id = batchLineId(h.product, h.gradeId);
+      if (seen.has(id) || next.length >= MAX_BATCH) continue;
+      seen.add(id);
+      next.push({ key: `${id}|${next.length}`, hit: h, qty: '' });
+    }
+    return next;
+  }
+
+  /** Add one item to the multi-line list. Grade defaults to the item's own grade. */
+  function addBatchLine(p: Product, grade: string | null, qty = '') {
+    const g = p.structured ? (grade ?? p.grade_id ?? standardId) : p.grade_id;
+    const id = batchLineId(p, g);
+    if (batch.some((r) => batchLineId(r.hit.product, r.hit.gradeId) === id)) {
+      setMessage({ ok: false, text: `${p.name} is already on the list.` });
+      return;
+    }
+    if (batch.length >= MAX_BATCH) {
+      setMessage({ ok: false, text: `Up to ${MAX_BATCH} lines.` });
+      return;
+    }
+    const hit: ScanHit = { product: p, text: p.name, score: 1, gradeId: g };
+    setBatch((rows) => [...rows, { key: `${id}|${rows.length}`, hit, qty }]);
+    setProduct(null);
+    setAdding(true);
+    loadBatchStock([hit]);
+  }
+
   /** Exact barcode / code first; then up to five items, each line graded on its own. */
   function findText(blocks: string[], list: Product[] = products) {
     const text = blocks.join(' ').trim();
@@ -355,29 +397,31 @@ export default function ScanScreen() {
           .filter((m) => !seen.has(familyKey(m.product)) && !!seen.add(familyKey(m.product)))
           .slice(0, 5);
     setMatches(found);
-    if (hits.length === 1) {
-      setBatch([]);
-      choose(hits[0].product, false, hits[0].gradeId);
-    } else if (hits.length > 1) {
+    const keepList = batch.length > 0 || adding;
+    if (hits.length > 1 || (keepList && hits.length >= 1)) {
       stockToken.current += 1;
       selection.current = { productId: null, grade: null };
       autoQty.current = null;
       setProduct(null);
-      setBatch(
-        hits.map((h, i) => ({
-          key: `${familyKey(h.product)}|${h.gradeId ?? ''}|${i}`,
-          hit: h,
-          qty: '',
-        })),
-      );
-      setBatchNote('');
-      if (mode !== 'IN' && mode !== 'OUT') chooseMode('IN');
+      setAdding(true);
+      if (!keepList) {
+        setBatchNote('');
+        if (mode === 'ADJUST') chooseMode('IN');
+      }
+      setBatch((rows) => mergeHits(rows, hits, !keepList));
       loadBatchStock(hits);
       setPickFor(text);
       unknownCode.current = null;
+    } else if (hits.length === 1) {
+      setBatch([]);
+      setAdding(false);
+      choose(hits[0].product, false, hits[0].gradeId);
     } else if (isSure(found)) {
       const mapped = mappedGradeId(parts, recognition.dict);
-      choose(found[0].product, false, mapped);
+      if (keepList) addBatchLine(found[0].product, mapped);
+      else choose(found[0].product, false, mapped);
+    } else if (keepList) {
+      setMessage({ ok: false, text: `No matching item to add for “${text}”.` });
     } else {
       stockToken.current += 1;
       selection.current = { productId: null, grade: null };
@@ -403,6 +447,7 @@ export default function ScanScreen() {
     setScanHits([]);
     setBatch([]);
     setBatchNote('');
+    setAdding(false);
     setProduct(null);
     setGradeId(null);
     setReadGrade(null);
@@ -553,17 +598,28 @@ export default function ScanScreen() {
 
   /** Save every line that has a quantity. Empty and 0 are skipped. Failures stay on the list. */
   async function submitBatch() {
-    const kind = mode === 'OUT' ? 'OUT' : mode === 'IN' ? 'IN' : null;
+    const kind = mode === 'IN' || mode === 'OUT' || mode === 'TRANSFER' ? mode : null;
     if (!kind) {
-      setMessage({ ok: false, text: 'Choose Increase or Reduce for these lines.' });
+      setMessage({ ok: false, text: 'Choose Stock In, Stock Out, or Transfer for these lines.' });
       return;
     }
-    const locId = kind === 'IN' ? toId : fromId;
-    const loc = locations.find((l) => l.id === locId);
-    if (!locId || !loc) {
-      setMessage({ ok: false, text: 'Pick a location' });
+    const sourceId = kind === 'IN' ? null : fromId;
+    const destId = kind === 'OUT' ? null : toId;
+    const source = locations.find((l) => l.id === sourceId);
+    const dest = locations.find((l) => l.id === destId);
+    if (kind !== 'IN' && !source) {
+      setMessage({ ok: false, text: 'Pick a source location' });
       return;
     }
+    if (kind !== 'OUT' && !dest) {
+      setMessage({ ok: false, text: 'Pick a destination location' });
+      return;
+    }
+    if (kind === 'TRANSFER' && sourceId === destId) {
+      setMessage({ ok: false, text: 'Source and destination must differ' });
+      return;
+    }
+    const stockAtId = kind === 'IN' ? destId : sourceId;
     const lineError = new Map<string, string>();
     const jobs: { line: BatchLine; qty: number }[] = [];
     for (const line of batch) {
@@ -577,9 +633,9 @@ export default function ScanScreen() {
         lineError.set(line.key, `${name}: ${p.unit} is counted in whole numbers (only KG takes decimals)`);
         continue;
       }
-      if (kind === 'OUT') {
-        const have = versionStock(p, line.hit.gradeId, locId);
-        if (n > have) lineError.set(line.key, `${name}: Only ${formatQty(have)} at ${loc.code}`);
+      if (kind !== 'IN') {
+        const have = versionStock(p, line.hit.gradeId, stockAtId);
+        if (n > have) lineError.set(line.key, `${name}: Only ${formatQty(have)} at ${source?.code}`);
         else jobs.push({ line, qty: n });
       } else jobs.push({ line, qty: n });
     }
@@ -605,19 +661,23 @@ export default function ScanScreen() {
           ...(showLineGrades ? { pick_grade: true, grade_id: g } : {}),
           unit: p.unit,
           qty: job.qty,
-          from_id: kind === 'OUT' ? fromId : null,
-          to_id: kind === 'IN' ? toId : null,
-          from_code: kind === 'OUT' ? (fromLoc?.code ?? null) : null,
-          to_code: kind === 'IN' ? (toLoc?.code ?? null) : null,
+          from_id: sourceId,
+          to_id: destId,
+          from_code: source?.code ?? null,
+          to_code: dest?.code ?? null,
           note: batchNote,
         });
         if (showLineGrades && !version) madeVersion = true;
-        const where = loc.code;
+        const moved = `${formatQty(job.qty)} ${p.unit}`;
+        const detail =
+          kind === 'TRANSFER'
+            ? `${name}: sent ${moved} ${source?.code} → ${dest?.code}. Waiting for ${dest?.code} to receive it.`
+            : kind === 'IN'
+              ? `${name}: in ${moved} at ${dest?.code}`
+              : `${name}: out ${moved} at ${source?.code}`;
         results.push({
           ok: true,
-          text: queued
-            ? `${name}: saved on this phone, ${formatQty(job.qty)} ${p.unit} at ${where}`
-            : `${name}: ${kind === 'IN' ? 'in' : 'out'} ${formatQty(job.qty)} ${p.unit} at ${where}`,
+          text: queued ? `${name}: saved on this phone, ${moved}` : detail,
         });
       } catch (e) {
         const text = `${name}: ${(e as Error).message}`;
@@ -635,6 +695,7 @@ export default function ScanScreen() {
     if (lineError.size === 0) {
       setScanHits([]);
       setBatchNote('');
+      setAdding(false);
     }
     const failed = results.filter((r) => !r.ok).length;
     setMessage({
@@ -673,6 +734,8 @@ export default function ScanScreen() {
     setCode('');
     setNote('');
     if (canRedo(m)) {
+      setBatch([]);
+      setAdding(false);
       setMode(m.kind);
       if (m.from_location_id) {
         setFromId(m.from_location_id);
@@ -896,15 +959,37 @@ export default function ScanScreen() {
             />
           )}
           <Button
-            title={picker ? 'Close list' : 'Pick by tapping'}
+            title={picker && !adding ? 'Close list' : 'Pick by tapping'}
             variant="outline"
             color={kindColor[mode]}
             onPress={() => {
+              setAdding(false);
               setPicker((v) => !v);
               setMessage(null);
             }}
           />
         </View>
+        {mode !== 'ADJUST' && (
+          <Button
+            title={
+              batch.length >= MAX_BATCH
+                ? `${MAX_BATCH} lines`
+                : batch.length
+                  ? 'Add a line'
+                  : 'Several items'
+            }
+            variant="outline"
+            color={kindColor[mode]}
+            disabled={batch.length >= MAX_BATCH}
+            onPress={() => {
+              setAdding(true);
+              setPicker(true);
+              setMessage(null);
+              if (product && batch.length === 0) addBatchLine(product, gradeId, qty);
+              else setProduct(null);
+            }}
+          />
+        )}
         <TextInput
           style={styles.input}
           placeholder="…or type a name / code (or use a USB scanner), then Enter"
@@ -955,37 +1040,44 @@ export default function ScanScreen() {
               {batch.length} item{batch.length === 1 ? '' : 's'}
             </Text>
             <Text style={styles.muted}>
-              Enter a quantity on each line you want to change. Empty or 0 is left as it is.
+              Enter a quantity on each line. Empty or 0 is left as it is. One location for the whole list.
             </Text>
             <View style={styles.chipRow}>
-              <Chip
-                label="Increase"
-                active={mode === 'IN'}
-                color={kindColor.IN}
-                onPress={() => chooseMode('IN')}
-              />
-              <Chip
-                label="Reduce"
-                active={mode === 'OUT'}
-                color={kindColor.OUT}
-                onPress={() => chooseMode('OUT')}
-              />
+              {modes
+                .filter((m) => m.kind !== 'ADJUST')
+                .map((m) => (
+                  <Chip
+                    key={m.kind}
+                    label={m.kind === 'IN' ? 'Increase' : m.kind === 'OUT' ? 'Reduce' : 'Transfer'}
+                    active={mode === m.kind}
+                    color={kindColor[m.kind]}
+                    onPress={() => chooseMode(m.kind)}
+                  />
+                ))}
             </View>
-            {mode !== 'IN' && mode !== 'OUT' && (
-              <Text style={{ color: colors.warn, fontWeight: '700' }}>Choose Increase or Reduce for these lines.</Text>
+            {mode === 'ADJUST' && (
+              <Text style={{ color: colors.warn, fontWeight: '700' }}>
+                A stock count is one item at a time. Choose Increase, Reduce, or Transfer for these lines.
+              </Text>
             )}
             <Text style={styles.muted}>
-              {mode === 'OUT'
-                ? `Take out of ${fromLoc?.code ?? '…'}`
-                : mode === 'IN'
-                  ? `Put into ${toLoc?.code ?? '…'}`
-                  : 'Pick Increase or Reduce, then a location above.'}
+              {mode === 'TRANSFER'
+                ? `${fromLoc?.code ?? '…'} → ${toLoc?.code ?? '…'}`
+                : mode === 'OUT'
+                  ? `Take out of ${fromLoc?.code ?? '…'}`
+                  : mode === 'IN'
+                    ? `Put into ${toLoc?.code ?? '…'}`
+                    : 'Pick Increase, Reduce, or Transfer, then the location above.'}
             </Text>
             {batch.map((line, i) => {
               const p = line.hit.product;
-              const locId = mode === 'OUT' ? fromId : toId;
-              const have = versionStock(p, line.hit.gradeId, locId);
+              const stockLoc = mode === 'IN' ? toId : fromId;
+              const have = versionStock(p, line.hit.gradeId, stockLoc);
               const name = p.structured ? versionName(p, line.hit.gradeId, recognition.dict) : p.name;
+              const here =
+                mode === 'TRANSFER'
+                  ? `${fromLoc?.code ?? '?'} ${formatQty(have)} ${p.unit}`
+                  : `${formatQty(have)} ${p.unit} here`;
               return (
                 <View
                   key={line.key}
@@ -1013,7 +1105,7 @@ export default function ScanScreen() {
                   </View>
                   <Text style={styles.muted}>
                     {p.structured ? `Grade ${gradeName(line.hit.gradeId, recognition.dict)} · ` : ''}
-                    {formatQty(have)} {p.unit} here
+                    {here}
                   </Text>
                   <View style={styles.row}>
                     <Button title="−" variant="outline" onPress={() => stepLine(line.key, -1)} style={{ width: 48 }} />
@@ -1046,12 +1138,14 @@ export default function ScanScreen() {
               title={
                 mode === 'OUT'
                   ? `Reduce ${batch.length} line${batch.length === 1 ? '' : 's'}`
-                  : `Increase ${batch.length} line${batch.length === 1 ? '' : 's'}`
+                  : mode === 'TRANSFER'
+                    ? `Send ${batch.length} line${batch.length === 1 ? '' : 's'}`
+                    : `Increase ${batch.length} line${batch.length === 1 ? '' : 's'}`
               }
-              color={kindColor[mode === 'OUT' ? 'OUT' : 'IN']}
+              color={kindColor[mode === 'OUT' || mode === 'TRANSFER' || mode === 'IN' ? mode : 'IN']}
               onPress={submitBatch}
               loading={busy}
-              disabled={busy || (mode !== 'IN' && mode !== 'OUT')}
+              disabled={busy || (mode !== 'IN' && mode !== 'OUT' && mode !== 'TRANSFER')}
             />
             <Button
               title="Cancel"
@@ -1061,6 +1155,7 @@ export default function ScanScreen() {
                 setBatch([]);
                 setScanHits([]);
                 setBatchNote('');
+                setAdding(false);
               }}
             />
           </Card>
@@ -1075,7 +1170,10 @@ export default function ScanScreen() {
               dict={recognition.dict}
               startCategory={readCategory}
               stockQty={stockQty}
-              onPick={(p) => choose(p, !!lookedUp)}
+              onPick={(p) => {
+                if (adding || batch.length > 0) addBatchLine(p, null);
+                else choose(p, !!lookedUp);
+              }}
             />
           </Card>
         )}
