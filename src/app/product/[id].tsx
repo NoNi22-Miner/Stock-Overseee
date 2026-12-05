@@ -1,6 +1,6 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, ScrollView, Switch, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, TextInput, View } from 'react-native';
 import { BarcodeScanner } from '../../components/BarcodeScanner';
 import { HistoryItem } from '../../components/HistoryList';
 import { PartChips, type ChipOption } from '../../components/PartChips';
@@ -344,7 +344,12 @@ export default function ProductScreen() {
     : Array.from({ length: Math.min(5, Math.max(1, sizeBoxes.length + 1)) }, () => null);
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.pad} keyboardShouldPersistTaps="handled">
+    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
+    <ScrollView
+      style={styles.screen}
+      contentContainerStyle={[styles.pad, { paddingBottom: 48 }]}
+      keyboardShouldPersistTaps="handled"
+    >
       <Stack.Screen options={{ title: isNew ? 'New item' : 'Item' }} />
 
       {!isNew && (
@@ -666,6 +671,7 @@ export default function ProductScreen() {
         }}
       />
     </ScrollView>
+    </KeyboardAvoidingView>
   );
 }
 
