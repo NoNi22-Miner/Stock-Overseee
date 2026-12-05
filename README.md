@@ -35,7 +35,18 @@ Project: `stock-overseee` (region ap-southeast-1). The schema is in
 
 Stock can only change through the `record_movement()` function. It updates the stock and writes
 the log row in one transaction, and refuses to take out more than is available. The app talks to
-Supabase with the publishable key in `.env`. Only signed-in users can read or write data.
+Supabase with the publishable (anon) key. Only signed-in users can read or write data.
+
+The URL and key are not stored in git. For a local run, create a `.env` file in the project root
+(it is gitignored):
+
+```bash
+EXPO_PUBLIC_SUPABASE_URL=https://<project-ref>.supabase.co
+EXPO_PUBLIC_SUPABASE_KEY=<publishable anon key>
+```
+
+The publishable key is Supabase → Project Settings → API → `anon` / publishable key. Do not put
+the service-role key in the app.
 
 ## Run it
 
@@ -58,9 +69,15 @@ SDK 58; update Expo Go if it says the project is incompatible.
 
 ### Installable APK (no computer needed to run it)
 
-```bash
-npx eas-cli@latest build --profile preview --platform android
-```
+Actions → **Android APK** → **Run workflow**. The workflow reads repository variables
+`EXPO_PUBLIC_SUPABASE_URL` and `EXPO_PUBLIC_SUPABASE_KEY` (Settings → Secrets and variables →
+Actions → **Variables**). The key is the same publishable anon key as in `.env`. If either
+variable is empty, the workflow stops and does not publish an APK. Either value can be overridden
+for one run in the workflow form.
+
+The values are written to a gitignored `.env` on the build machine and exported for the JS bundle,
+so the installed app can reach Supabase. Point the variables at the current Supabase project
+before running the workflow. Do not commit a `.env` file or paste the URL or key into the repo.
 
 ## Teams, accounts & roles
 
