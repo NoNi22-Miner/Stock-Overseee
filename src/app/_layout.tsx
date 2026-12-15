@@ -68,6 +68,7 @@ function RootStack() {
           <Stack.Screen name="import" options={{ title: 'Import items' }} />
           <Stack.Screen name="transfer/[id]" options={{ title: 'Transfer' }} />
           <Stack.Screen name="queue" options={{ title: 'Waiting to sync' }} />
+          <Stack.Screen name="shortages" options={{ title: 'Consolidation' }} />
           <Stack.Screen name="branding" options={{ title: 'Theme & layout' }} />
           <Stack.Screen name="display" options={{ title: 'Text size' }} />
           <Stack.Screen name="devices" options={{ title: 'Device Controller' }} />

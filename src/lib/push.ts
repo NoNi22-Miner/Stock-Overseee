@@ -77,6 +77,7 @@ export async function unregisterPush() {
 /** Where tapping a notification should take the user. */
 export function routeForNotification(data: Record<string, unknown> | undefined): string | null {
   if (!data) return null;
+  if (typeof data.shortage_id === 'string' && data.shortage_id) return '/shortages';
   if (typeof data.transfer_id === 'string' && data.transfer_id) return `/transfer/${data.transfer_id}`;
   if (typeof data.product_id === 'string' && data.product_id) return `/product/${data.product_id}`;
   return '/inbox';

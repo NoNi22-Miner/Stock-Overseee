@@ -10,7 +10,9 @@ import type {
   MovementKind,
   MovementRow,
   Product,
+  ShortageStatus,
   StockRow,
+  StockShortageRow,
   AppNotification,
   Team,
   TeamMember,
@@ -480,11 +482,42 @@ export type ImportItem = {
   remark?: string | null;
 };
 
-/** Adds the items (and any missing categories / list entries); items that already exist are skipped. */
-export async function importItems(items: ImportItem[]) {
-  const { data, error } = await supabase.rpc('import_items', { p_items: items });
+/** Adds the items (and optionally missing categories / list entries); items that already exist are skipped. */
+export async function importItems(items: ImportItem[], allowNewTerms = false) {
+  const { data, error } = await supabase.rpc('import_items', {
+    p_items: items,
+    p_allow_new_terms: allowNewTerms,
+  });
   if (error) throw new Error(error.message);
   return data as { added: number; skipped: number; stocked: number; new_list_entries: number };
+}
+
+export type ImportAdjustmentRow = {
+  row?: number;
+  product_id?: string;
+  barcode?: string;
+  name?: string;
+  location_id?: string;
+  location?: string;
+  qty: number;
+  note?: string;
+};
+
+export type ImportAdjustmentsResult = {
+  adjusted: number;
+  unchanged: number;
+  not_found: number;
+  errors: { row: number; name: string; reason: string }[];
+};
+
+/** Adjusts counted Stock Opname quantities on existing products ONLY (never duplicates items). */
+export async function importAdjustments(rows: ImportAdjustmentRow[], note?: string): Promise<ImportAdjustmentsResult> {
+  const { data, error } = await supabase.rpc('import_adjustments', {
+    p_rows: rows,
+    p_note: note ?? null,
+  });
+  if (error) throw new Error(error.message);
+  return data as ImportAdjustmentsResult;
 }
 
 // Location access ----------------------------------------------------------------
@@ -592,4 +625,46 @@ export async function listMyStock(): Promise<StockRow[]> {
       .range(from, to),
   );
   return rows.map(normalizeStock);
+}
+
+// Stock Consolidation (shortages from minus-stock protection) ----------------
+
+function normalizeShortage(s: StockShortageRow): StockShortageRow {
+  return {
+    ...s,
+    requested_qty: Number(s.requested_qty),
+    deducted_qty: Number(s.deducted_qty),
+    missing_qty: Number(s.missing_qty),
+  };
+}
+
+export async function listStockShortages(opts: { status?: ShortageStatus[]; limit?: number } = {}) {
+  let q = supabase
+    .from('stock_shortages_list')
+    .select('*')
+    .order('created_at', { ascending: false })
+    .limit(opts.limit ?? 200);
+  if (opts.status?.length) q = q.in('status', opts.status);
+  return (check(await q) as StockShortageRow[]).map(normalizeShortage);
+}
+
+export async function openShortageCount(): Promise<number> {
+  const { count, error } = await supabase
+    .from('stock_shortages')
+    .select('id', { count: 'exact', head: true })
+    .eq('status', 'open');
+  if (error) return 0;
+  return count ?? 0;
+}
+
+export type ShortageResolveMode = 'deduct_remaining' | 'mark_counted' | 'dismiss';
+
+export async function resolveStockShortage(id: string, mode: ShortageResolveMode, note?: string): Promise<StockShortageRow> {
+  const { data, error } = await supabase.rpc('resolve_stock_shortage', {
+    p_shortage_id: id,
+    p_mode: mode,
+    p_note: note ?? null,
+  });
+  if (error) throw new Error(error.message);
+  return normalizeShortage(data as StockShortageRow);
 }

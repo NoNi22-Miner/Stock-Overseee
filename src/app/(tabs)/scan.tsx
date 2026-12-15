@@ -39,7 +39,7 @@ import {
 } from '../../lib/grades';
 import { cached, submitScan, useOnline, useQueue, type QueuedScan } from '../../lib/offline';
 import { useRecognition } from '../../lib/recognition';
-import { allowsDecimals, isSure, rankItems, splitName, type ItemMatch } from '../../lib/recognize';
+import { allowsDecimals, isSure, rankItems, spellingKey, splitName, type ItemMatch } from '../../lib/recognize';
 import { identifyScanItems, type ScanHit } from '../../lib/scanItems';
 import { can } from '../../lib/roles';
 import { colors, fs, kindColor } from '../../lib/theme';
@@ -304,7 +304,9 @@ export default function ScanScreen() {
    * no grade of its own uses the standard grade.
    */
   function choose(p: Product, learnIt = false, grade?: string | null) {
-    if (learnIt && pickFor) recognition.learn(pickFor, p.id);
+    if (learnIt && pickFor && !/[\r\n]/.test(pickFor) && spellingKey(pickFor).length <= 95) {
+      recognition.learn(pickFor, p.id);
+    }
     const fromName = grade !== undefined ? grade : nameGrade;
     const g = !p.structured ? p.grade_id : (fromName ?? p.grade_id ?? standardId);
     setPickFor(null);
@@ -397,6 +399,7 @@ export default function ScanScreen() {
           .filter((m) => !seen.has(familyKey(m.product)) && !!seen.add(familyKey(m.product)))
           .slice(0, 5);
     setMatches(found);
+    const singleLine = blocks.length === 1 && !/[\r\n]/.test(blocks[0]) && spellingKey(text).length <= 95;
     const keepList = batch.length > 0 || adding;
     if (hits.length > 1 || (keepList && hits.length >= 1)) {
       stockToken.current += 1;
@@ -410,7 +413,7 @@ export default function ScanScreen() {
       }
       setBatch((rows) => mergeHits(rows, hits, !keepList));
       loadBatchStock(hits);
-      setPickFor(text);
+      setPickFor(null);
       unknownCode.current = null;
     } else if (hits.length === 1) {
       setBatch([]);
@@ -428,7 +431,7 @@ export default function ScanScreen() {
       autoQty.current = null;
       setBatch([]);
       setProduct(null);
-      setPickFor(found.length ? text : null);
+      setPickFor(found.length && singleLine ? text : null);
       unknownCode.current = found.length ? null : text;
     }
   }
@@ -517,7 +520,8 @@ export default function ScanScreen() {
   else if (usesFrom && !fromLoc) problem = 'Pick a source location';
   else if (usesTo && !toLoc) problem = 'Pick a destination location';
   else if (mode === 'TRANSFER' && fromId === toId) problem = 'Source and destination must differ';
-  else if (usesFrom && qtyNum > available) problem = `Only ${formatQty(available)} at ${fromLoc?.code}`;
+
+  const shortageQty = usesFrom && !isAdjust && product && qtyNum > available ? qtyNum - available : 0;
 
   const unit = product?.unit ?? '';
   const q = `${formatQty(qtyNum || 0)} ${unit}`.trim();
@@ -534,6 +538,7 @@ export default function ScanScreen() {
     setBusy(true);
     const name = targetName;
     const newVersion = !target;
+    const missing = shortageQty;
     try {
       if (mode === 'ADJUST') {
         await recordAdjustment({
@@ -559,13 +564,17 @@ export default function ScanScreen() {
           to_code: usesTo ? (toLoc?.code ?? null) : null,
           note,
         });
+        const shortageNote =
+          missing > 0
+            ? ` Source kept at 0; missing ${formatQty(missing)} ${product.unit} logged to Consolidation.`
+            : '';
         setMessage({
           ok: true,
           text: queued
-            ? `Saved on this phone: ${name} — ${summary}. It will be sent when you are back online.`
+            ? `Saved on this phone: ${name} — ${summary}. It will be sent when you are back online.${shortageNote}`
             : mode === 'TRANSFER'
-              ? `Sent: ${name} — ${summary}. Waiting for ${toLoc?.code} to receive it.`
-              : `Saved: ${name} — ${summary}`,
+              ? `Sent: ${name} — ${summary}. Waiting for ${toLoc?.code} to receive it.${shortageNote}`
+              : `Saved: ${name} — ${summary}.${shortageNote}`,
         });
       }
       reset();
@@ -621,7 +630,7 @@ export default function ScanScreen() {
     }
     const stockAtId = kind === 'IN' ? destId : sourceId;
     const lineError = new Map<string, string>();
-    const jobs: { line: BatchLine; qty: number }[] = [];
+    const jobs: { line: BatchLine; qty: number; missing: number }[] = [];
     for (const line of batch) {
       const raw = line.qty.trim();
       if (!raw) continue;
@@ -635,9 +644,10 @@ export default function ScanScreen() {
       }
       if (kind !== 'IN') {
         const have = versionStock(p, line.hit.gradeId, stockAtId);
-        if (n > have) lineError.set(line.key, `${name}: Only ${formatQty(have)} at ${source?.code}`);
-        else jobs.push({ line, qty: n });
-      } else jobs.push({ line, qty: n });
+        jobs.push({ line, qty: n, missing: Math.max(0, n - have) });
+      } else {
+        jobs.push({ line, qty: n, missing: 0 });
+      }
     }
     if (!jobs.length && lineError.size === 0) {
       setMessage({ ok: false, text: 'Enter a quantity above 0 on at least one line.' });
@@ -669,15 +679,16 @@ export default function ScanScreen() {
         });
         if (showLineGrades && !version) madeVersion = true;
         const moved = `${formatQty(job.qty)} ${p.unit}`;
+        const shortText = job.missing > 0 ? ` (missing ${formatQty(job.missing)} logged to Consolidation)` : '';
         const detail =
           kind === 'TRANSFER'
-            ? `${name}: sent ${moved} ${source?.code} → ${dest?.code}. Waiting for ${dest?.code} to receive it.`
+            ? `${name}: sent ${moved} ${source?.code} → ${dest?.code}. Waiting for ${dest?.code} to receive it.${shortText}`
             : kind === 'IN'
               ? `${name}: in ${moved} at ${dest?.code}`
-              : `${name}: out ${moved} at ${source?.code}`;
+              : `${name}: out ${moved} at ${source?.code}${shortText}`;
         results.push({
           ok: true,
-          text: queued ? `${name}: saved on this phone, ${moved}` : detail,
+          text: queued ? `${name}: saved on this phone, ${moved}${shortText}` : detail,
         });
       } catch (e) {
         const text = `${name}: ${(e as Error).message}`;
@@ -779,12 +790,12 @@ export default function ScanScreen() {
         // The copy already on this phone is the best we have while offline.
       }
     }
-    if (m.qty > have) {
-      Alert.alert('Not enough stock', `Only ${formatQty(have)} ${p.unit} at ${m.from_code}.`);
-      return;
-    }
+    const short = m.from_location_id != null && m.qty > have ? m.qty - have : 0;
     const what = `${describeMove(m)}  ${formatQty(m.qty)} ${p.unit}  ${p.name}`;
-    Alert.alert('Repeat this move?', what, [
+    const confirmBody = short
+      ? `${what}\n\nOnly ${formatQty(have)} ${p.unit} at ${m.from_code} — source stops at 0 and missing ${formatQty(short)} ${p.unit} goes to Consolidation.`
+      : what;
+    Alert.alert('Repeat this move?', confirmBody, [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Repeat',
@@ -1123,6 +1134,12 @@ export default function ScanScreen() {
                     />
                     <Button title="+" variant="outline" onPress={() => stepLine(line.key, 1)} style={{ width: 48 }} />
                   </View>
+                  {mode !== 'IN' && Number(line.qty.replace(',', '.')) > have && (
+                    <Text style={{ color: colors.warn, fontSize: fs(12), fontWeight: '600' }}>
+                      Only {formatQty(have)} at {fromLoc?.code ?? 'source'} — missing{' '}
+                      {formatQty(Number(line.qty.replace(',', '.')) - have)} will go to Consolidation
+                    </Text>
+                  )}
                   {!!line.error && <Text style={{ color: colors.out }}>{line.error}</Text>}
                 </View>
               );
@@ -1299,7 +1316,14 @@ export default function ScanScreen() {
                       active={false}
                       color={colors.muted}
                       onPress={() => {
-                        if (lookedUp) recognition.learn(lookedUp, m.product.id);
+                        if (
+                          lookedUp &&
+                          scanHits.length <= 1 &&
+                          !/[\r\n]/.test(lookedUp) &&
+                          spellingKey(lookedUp).length <= 95
+                        ) {
+                          recognition.learn(lookedUp, m.product.id);
+                        }
                         choose(m.product);
                       }}
                     />
@@ -1340,6 +1364,12 @@ export default function ScanScreen() {
               }
             />
 
+            {shortageQty > 0 && !problem && (
+              <Text style={{ color: colors.warn, fontWeight: '600' }}>
+                Only {formatQty(available)} {product.unit} at {fromLoc?.code} — stock stops at 0 and missing{' '}
+                {formatQty(shortageQty)} {product.unit} goes to Consolidation.
+              </Text>
+            )}
             {problem && <Text style={{ color: colors.out }}>{problem}</Text>}
             <Button title={`${summary}`} color={kindColor[mode]} onPress={submit} loading={busy} disabled={!!problem} />
             <Button title="Cancel" variant="outline" color={colors.muted} onPress={reset} />

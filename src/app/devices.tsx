@@ -6,6 +6,7 @@ import { useAuth, useRole } from '../lib/auth';
 import {
   currentDeviceKey,
   listDevices,
+  releaseCameraDevice,
   releaseMemberDevice,
   releaseOwnerDevice,
   revokeDevice,
@@ -26,6 +27,7 @@ function person(d: MemberDevice) {
     name: p?.display_name || p?.user_code || 'Member',
     role: role ?? '',
     bound: p?.bound_device_key ?? null,
+    boundCamera: p?.bound_camera_device_key ?? null,
   };
 }
 
@@ -66,9 +68,8 @@ export default function DevicesScreen() {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={[styles.pad, { paddingBottom: 40 }]}>
       <Text style={styles.muted}>
-        Every account stays on one phone. The first sign-in binds it. Another phone is blocked until you release
-        that account here. Your own Team Leader phone can still be replaced: sign in on the new phone and choose
-        Replace, or release it below and sign out.
+        Each account gets 1 Stock Oversee phone slot and 1 OverCam companion phone slot. The first sign-in in each app
+        binds it. Release either slot below without signing out the other app.
       </Text>
       <Text style={styles.muted}>
         Place is the city and country of the network address at sign-in. The app does not ask for GPS and does not
@@ -79,13 +80,18 @@ export default function DevicesScreen() {
       {active.length === 0 && <Text style={styles.muted}>No devices yet. They appear after the next sign-in.</Text>}
       {active.map((d) => {
         const who = person(d);
-        const here = d.device_key === mine;
-        const bound = who.bound != null && who.bound === d.device_key;
+        const isOvercam = d.app_kind === 'overcam';
+        const here = !isOvercam && d.device_key === mine;
+        const bound = isOvercam
+          ? who.boundCamera != null && who.boundCamera === d.device_key
+          : who.bound != null && who.bound === d.device_key;
+        const busyKey = isOvercam ? `cam:${d.user_id}` : d.user_id;
         return (
           <Card key={d.id} style={{ gap: 4 }}>
             <Text style={styles.title}>
               {who.name}
               {who.role ? ` · ${who.role}` : ''}
+              {isOvercam ? ' · OverCam' : ''}
               {bound ? ' · bound device' : ''}
               {here ? ' · this device' : ''}
             </Text>
@@ -100,23 +106,26 @@ export default function DevicesScreen() {
             {!!d.ip && <Text style={styles.muted}>Network {d.ip}</Text>}
             {bound && !here && (
               <Button
-                title="Release so they can use a new phone"
+                title={isOvercam ? 'Release OverCam slot' : 'Release so they can use a new phone'}
                 variant="outline"
                 color={colors.out}
-                loading={busy === d.user_id}
+                loading={busy === busyKey}
                 onPress={() => {
                   Alert.alert(
-                    'Release this account?',
-                    `${who.name} will be signed out. Their next sign-in, on any phone, becomes the bound device.`,
+                    isOvercam ? 'Release OverCam slot?' : 'Release this account?',
+                    isOvercam
+                      ? `${who.name} will be signed out of OverCam only. Stock Oversee stays signed in.`
+                      : `${who.name} will be signed out of Stock Oversee. Their next sign-in becomes the bound device.`,
                     [
                       { text: 'Cancel', style: 'cancel' },
                       {
                         text: 'Release',
                         style: 'destructive',
                         onPress: async () => {
-                          setBusy(d.user_id);
+                          setBusy(busyKey);
                           try {
-                            await releaseMemberDevice(d.user_id);
+                            if (isOvercam) await releaseCameraDevice(d.user_id);
+                            else await releaseMemberDevice(d.user_id);
                             load();
                           } catch (e) {
                             Alert.alert('Could not release', (e as Error).message);
@@ -137,7 +146,7 @@ export default function DevicesScreen() {
                 color={colors.out}
                 loading={busy === d.id}
                 onPress={() => {
-                  Alert.alert('Sign out this device?', `${who.name} will need to sign in again to change stock.`, [
+                  Alert.alert('Sign out this device?', `${who.name} will need to sign in again to use this app.`, [
                     { text: 'Cancel', style: 'cancel' },
                     {
                       text: 'Sign out',
@@ -191,35 +200,44 @@ export default function DevicesScreen() {
       {revoked.length > 0 && <Text style={[styles.title, { marginTop: 8 }]}>Signed out</Text>}
       {revoked.map((d) => {
         const who = person(d);
-        const bound = who.bound != null && who.bound === d.device_key;
+        const isOvercam = d.app_kind === 'overcam';
+        const here = !isOvercam && d.device_key === mine;
+        const bound = isOvercam
+          ? who.boundCamera != null && who.boundCamera === d.device_key
+          : who.bound != null && who.bound === d.device_key;
+        const busyKey = isOvercam ? `cam:${d.user_id}` : d.user_id;
         return (
           <Card key={d.id} style={{ gap: 4, opacity: 0.85 }}>
             <Text style={styles.title}>
               {who.name}
+              {isOvercam ? ' · OverCam' : ''}
               {bound ? ' · bound device' : ''}
             </Text>
             <Text style={styles.muted}>
               {[d.model, d.os_name].filter(Boolean).join(' · ') || 'Unknown device'} · signed out {when(d.revoked_at)}
             </Text>
-            {bound && d.device_key !== mine && (
+            {bound && !here && (
               <Button
-                title="Release so they can use a new phone"
+                title={isOvercam ? 'Release OverCam slot' : 'Release so they can use a new phone'}
                 variant="outline"
                 color={colors.out}
-                loading={busy === d.user_id}
+                loading={busy === busyKey}
                 onPress={() => {
                   Alert.alert(
-                    'Release this account?',
-                    `${who.name} can sign in on a new phone. That sign-in becomes the bound device.`,
+                    isOvercam ? 'Release OverCam slot?' : 'Release this account?',
+                    isOvercam
+                      ? `${who.name} can sign in to OverCam on a new phone.`
+                      : `${who.name} can sign in on a new phone. That sign-in becomes the bound device.`,
                     [
                       { text: 'Cancel', style: 'cancel' },
                       {
                         text: 'Release',
                         style: 'destructive',
                         onPress: async () => {
-                          setBusy(d.user_id);
+                          setBusy(busyKey);
                           try {
-                            await releaseMemberDevice(d.user_id);
+                            if (isOvercam) await releaseCameraDevice(d.user_id);
+                            else await releaseMemberDevice(d.user_id);
                             load();
                           } catch (e) {
                             Alert.alert('Could not release', (e as Error).message);
@@ -241,5 +259,5 @@ export default function DevicesScreen() {
 }
 
 function hereIsBound(rows: MemberDevice[], mine: string) {
-  return rows.some((d) => d.device_key === mine && !d.revoked_at);
+  return rows.some((d) => d.app_kind !== 'overcam' && d.device_key === mine && !d.revoked_at);
 }

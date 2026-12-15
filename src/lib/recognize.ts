@@ -142,6 +142,52 @@ export function sizeNumbers(size: string[]): number[] {
 export const sizeUnit = (box: string) =>
   /(mm|cm|m|kg|l|°|"|')\)?$/i.exec(box.replace(/ ?\([^)]*\)$/, ''))?.[1]?.toLowerCase() ?? '';
 
+type SizeMeasure = { raw: number; unit: string; metricMm: number | null };
+
+const METRIC_LENGTH_MM: Record<string, number> = { mm: 1, cm: 10, m: 1000 };
+
+/** Extract measurements from size boxes, normalizing metric lengths (mm/cm/m) to mm for comparison. */
+function sizeMeasures(size: string[]): SizeMeasure[] {
+  const out: SizeMeasure[] = [];
+  for (const box of size) {
+    const bracketRe = /\(([^)]*)\)/g;
+    let lastEnd = 0;
+    const segments: { text: string; bracket: boolean }[] = [];
+    let bm: RegExpExecArray | null;
+    while ((bm = bracketRe.exec(box))) {
+      if (bm.index > lastEnd) segments.push({ text: box.slice(lastEnd, bm.index), bracket: false });
+      segments.push({ text: bm[1], bracket: true });
+      lastEnd = bm.index + bm[0].length;
+    }
+    if (lastEnd < box.length) segments.push({ text: box.slice(lastEnd), bracket: false });
+
+    const primaryUnit = sizeUnit(box);
+    for (const seg of segments) {
+      const segUnit = seg.bracket ? (sizeUnit(seg.text) || primaryUnit) : primaryUnit;
+      const factor = METRIC_LENGTH_MM[segUnit] ?? null;
+      const re = /(\d+) (\d+)\/(\d+)|(\d+)\/(\d+)|(\d+(?:\.\d+)?)/g;
+      let m: RegExpExecArray | null;
+      while ((m = re.exec(seg.text))) {
+        const raw = m[1]
+          ? Number(m[1]) + Number(m[2]) / Number(m[3])
+          : m[4]
+            ? Number(m[4]) / Number(m[5])
+            : Number(m[6]);
+        out.push({ raw, unit: segUnit, metricMm: factor != null ? raw * factor : null });
+      }
+    }
+  }
+  return out;
+}
+
+function measureMatches(a: SizeMeasure, b: SizeMeasure): boolean {
+  if (a.metricMm != null && b.metricMm != null) {
+    return Math.abs(a.metricMm - b.metricMm) <= 1e-3;
+  }
+  if (a.unit && b.unit && a.unit !== b.unit) return false;
+  return Math.abs(a.raw - b.raw) <= 1e-6;
+}
+
 /**
  * Sizes agree when every number read is in the item's size, in order, starting with the first
  * (main) one. Missing numbers (a length left out, an OD in brackets) don't count against it.
@@ -158,6 +204,21 @@ export function sizeAgrees(read: number[], item: number[]) {
   return true;
 }
 
+/** Unit-aware size agreement (treats e.g. 6m == 600cm == 6000mm). */
+export function sizeBoxesAgree(readBoxes: string[], itemBoxes: string[]): boolean {
+  const read = sizeMeasures(readBoxes);
+  const item = sizeMeasures(itemBoxes);
+  if (!read.length) return true;
+  if (!item.length || !measureMatches(read[0], item[0])) return false;
+  let j = 1;
+  for (let i = 1; i < read.length; i++) {
+    while (j < item.length && !measureMatches(read[i], item[j])) j++;
+    if (j >= item.length) return false;
+    j++;
+  }
+  return true;
+}
+
 /**
  * Fills a box left out with its default, e.g. CNP BESI 100X50X20X2.3MM -> length 6m.
  * Only when the last value read is not already that kind of value (a length in m stays as it is).
@@ -165,7 +226,9 @@ export function sizeAgrees(read: number[], item: number[]) {
 export function applySizeDefaults(size: string[], pattern: Category['size_pattern']): string[] {
   const last = pattern[pattern.length - 1];
   if (!last?.default || !size.length || size.length >= pattern.length) return size;
-  if (sizeUnit(size[size.length - 1]) === sizeUnit(last.default)) return size;
+  const endU = sizeUnit(size[size.length - 1]);
+  const defU = sizeUnit(last.default);
+  if (endU === defU || ((endU === 'cm' || endU === 'm') && (defU === 'cm' || defU === 'm'))) return size;
   return [...size, last.default];
 }
 
@@ -397,7 +460,7 @@ function scoreParts(read: Parts, p: Product): Omit<ItemMatch, 'product'> {
   // Items without a size (e.g. BARANG BAN BEKAS) are not judged on numbers.
   if (rn.length && p.size?.length) {
     total += W.size;
-    if (sizeAgrees(rn, sizeNumbers(p.size ?? []))) {
+    if (sizeBoxesAgree(read.size, p.size ?? [])) {
       got += W.size;
       checks.size = 'match';
     } else {

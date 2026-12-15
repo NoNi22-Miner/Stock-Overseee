@@ -9,6 +9,7 @@ import {
   getMyTeam,
   listLocations,
   manageUser,
+  openShortageCount,
   renameTeam,
   setDefaultGrade,
   setLocationActive,
@@ -46,6 +47,7 @@ export default function MoreScreen() {
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmName, setConfirmName] = useState('');
   const [showDelete, setShowDelete] = useState(false);
+  const [openShortages, setOpenShortages] = useState(0);
 
   const load = useCallback(() => {
     listLocations(true)
@@ -57,6 +59,7 @@ export default function MoreScreen() {
         setTeamName(t?.name ?? '');
       })
       .catch(() => {});
+    openShortageCount().then(setOpenShortages).catch(() => {});
   }, []);
 
   useFocusEffect(load);
@@ -219,6 +222,12 @@ export default function MoreScreen() {
             : 'Signs in with email'}
           {role ? `  ·  ${ROLE_LABEL[role]}` : ''}
         </Text>
+        <Button
+          title={openShortages > 0 ? `Consolidation (${openShortages} missing)` : 'Consolidation / Missing Qty'}
+          variant="outline"
+          color={openShortages > 0 ? colors.out : undefined}
+          onPress={() => router.push('/shortages')}
+        />
         <Button title="Text size" variant="outline" onPress={() => router.push('/display')} />
         {can.manageUsers(role) && (
           <Button title="Device Controller" variant="outline" onPress={() => router.push('/devices')} />

@@ -135,10 +135,50 @@ export type AppNotification = {
   kind: NotificationKind;
   title: string;
   body: string;
-  data: { transfer_id?: string; product_id?: string; location_id?: string; movement_id?: number };
+  data: { transfer_id?: string; product_id?: string; location_id?: string; movement_id?: number; shortage_id?: string };
   created_at: string;
   read_at: string | null;
 };
+
+export type ShortageStatus = 'open' | 'resolved' | 'dismissed';
+
+export type StockShortageRow = {
+  id: string;
+  team_id: string;
+  location_id: string;
+  to_location_id: string | null;
+  product_id: string;
+  grade_id: string | null;
+  client_id: string;
+  job_ref: string;
+  kind: 'OUT' | 'TRANSFER';
+  customer_name: string;
+  truck_plate: string | null;
+  requested_qty: number;
+  deducted_qty: number;
+  missing_qty: number;
+  status: ShortageStatus;
+  movement_id: number | null;
+  transfer_id: string | null;
+  reported_by: string | null;
+  actor_name: string | null;
+  scanned_at: string;
+  note: string | null;
+  resolved_by: string | null;
+  resolved_by_name: string | null;
+  resolved_at: string | null;
+  resolution_note: string | null;
+  created_at: string;
+  product_name: string;
+  barcode: string;
+  unit: string;
+  grade_name: string | null;
+  location_code: string;
+  location_name: string;
+  to_location_code: string | null;
+};
+
+export type AppKind = 'stock_oversee' | 'overcam';
 
 export type TeamMember = {
   id: string;
@@ -156,3 +196,4 @@ export type TeamMember = {
 };
 
 export type Team = { id: string; name: string; default_grade_id: string | null };
+
