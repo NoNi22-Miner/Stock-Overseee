@@ -195,5 +195,28 @@ export type TeamMember = {
   location_ids: string[];
 };
 
-export type Team = { id: string; name: string; default_grade_id: string | null };
+export type RecognitionMatchMode = 'size_label' | 'balanced' | 'full';
+
+export type RecognitionConfig = {
+  /**
+   * - size_label: Search Size + Labels / Brand / Mark fast; show matching Types to choose when close.
+   * - balanced: Weigh Category when given, otherwise match Size + Labels / Brand / Mark.
+   * - full: Strict full-part comparison (Category + Grade + Labels + Size + Brand + Marks).
+   */
+  match_mode: RecognitionMatchMode;
+  /** Lighter camera capture & resized crop before OCR for faster scanning. */
+  fast_ocr: boolean;
+  /** Automatically select only when 1 unique item wins clearly; show picker when multiple types match. */
+  auto_pick_single: boolean;
+  /** Extra paperwork noise words ignored during scanning (e.g. PCS, QTY). */
+  ignore_words: string[];
+};
+
+export type Team = {
+  id: string;
+  name: string;
+  default_grade_id: string | null;
+  recognition_config?: Partial<RecognitionConfig> | null;
+};
+
 

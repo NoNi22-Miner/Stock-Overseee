@@ -3,14 +3,14 @@ import { useCallback, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, ScrollView, Switch, TextInput, View } from 'react-native';
 import { DefaultGradePicker } from '../components/DefaultGradePicker';
 import { Button, Card, Chip, Field, styles, Text } from '../components/ui';
-import { deleteCategory, deleteTerm, listProducts, saveCategory, saveTerm, setDefaultGrade } from '../lib/api';
+import { deleteCategory, deleteTerm, listProducts, saveCategory, saveRecognitionConfig, saveTerm, setDefaultGrade } from '../lib/api';
 import { useRole } from '../lib/auth';
 import { cached } from '../lib/offline';
 import { useRecognition } from '../lib/recognition';
-import { patternText, UNITS } from '../lib/recognize';
+import { cleanText, patternText, UNITS } from '../lib/recognize';
 import { can } from '../lib/roles';
 import { colors, fs } from '../lib/theme';
-import type { Category, Product, SizeBox, Term, TermKind } from '../lib/types';
+import type { Category, Product, RecognitionConfig, RecognitionMatchMode, SizeBox, Term, TermKind } from '../lib/types';
 
 type Tab = 'category' | TermKind;
 const TABS: { key: Tab; label: string; one: string; hint: string }[] = [
@@ -19,6 +19,24 @@ const TABS: { key: Tab; label: string; one: string; hint: string }[] = [
   { key: 'label', label: 'Labels', one: 'label', hint: 'Standard / spec, e.g. SS400, U-280, SCH40' },
   { key: 'brand', label: 'Brands', one: 'brand', hint: 'e.g. KP, AS-T, VM' },
   { key: 'mark', label: 'Marks', one: 'mark', hint: 'e.g. * (other quality), NS (non standard)' },
+];
+
+const MATCH_MODES: { key: RecognitionMatchMode; label: string; desc: string }[] = [
+  {
+    key: 'size_label',
+    label: 'Size + Label (Fast)',
+    desc: 'Fast & light: searches Size + Brand / Label / Mark first. When two types share Size & Labels (e.g. PLAT BESI SS400 vs PLAT BESI), lets the user choose the type.',
+  },
+  {
+    key: 'balanced',
+    label: 'Balanced',
+    desc: 'Weighs Category strongly when scanned, and still finds matching Size + Labels when Category is omitted.',
+  },
+  {
+    key: 'full',
+    label: 'Full Name (Strict)',
+    desc: 'Checks Category, Grade, Labels, Size, Brand and Marks with equal strictness.',
+  },
 ];
 
 const splitList = (s: string) =>
@@ -47,15 +65,23 @@ const emptyDraft = (unit = 'Pcs'): Draft => ({
   targetGradeId: null,
 });
 
-/** Team Leader / Oversee: the lists items are built from. Everyone else can look. */
+/** Team Leader / Oversee: the lists & scanner rules items use. Everyone else can look. */
 export default function RecognitionScreen() {
   const manage = can.manageProducts(useRole());
-  const { data, reload, error } = useRecognition();
+  const { data, config, reload, error } = useRecognition();
   const [products, setProducts] = useState<Product[]>([]);
   const [tab, setTab] = useState<Tab>('category');
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
   const [busy, setBusy] = useState(false);
+
+  const [showRules, setShowRules] = useState(true);
+  const [ruleDraft, setRuleDraft] = useState<RecognitionConfig | null>(null);
+  const [ignoreText, setIgnoreText] = useState<string | null>(null);
+  const [rulesBusy, setRulesBusy] = useState(false);
+
+  const activeRule = ruleDraft ?? config;
+  const activeIgnoreText = ignoreText ?? config.ignore_words.join(', ');
 
   useFocusEffect(
     useCallback(() => {
@@ -273,6 +299,32 @@ export default function RecognitionScreen() {
     </Card>
   );
 
+  async function saveRules() {
+    setRulesBusy(true);
+    try {
+      const next: RecognitionConfig = {
+        ...activeRule,
+        ignore_words: [
+          ...new Set(
+            activeIgnoreText
+              .split(',')
+              .map((w) => cleanText(w))
+              .filter(Boolean),
+          ),
+        ].slice(0, 40),
+      };
+      await saveRecognitionConfig(next);
+      setRuleDraft(null);
+      setIgnoreText(null);
+      await reload();
+      Alert.alert('Saved', 'Scanner & recognition rules updated for the whole team.');
+    } catch (e) {
+      Alert.alert('Could not save rules', (e as Error).message);
+    } finally {
+      setRulesBusy(false);
+    }
+  }
+
   return (
     <FlatList
       style={styles.screen}
@@ -282,6 +334,96 @@ export default function RecognitionScreen() {
       keyExtractor={(e) => e.id}
       ListHeaderComponent={
         <View style={{ gap: 12 }}>
+          <Card style={{ gap: 10 }}>
+            <Pressable
+              onPress={() => setShowRules((v) => !v)}
+              style={[styles.row, { justifyContent: 'space-between' }]}
+            >
+              <View style={{ flex: 1 }}>
+                <Text style={styles.title}>Scanner & Recognition Rules</Text>
+                <Text style={styles.muted}>
+                  {MATCH_MODES.find((m) => m.key === activeRule.match_mode)?.label ?? activeRule.match_mode}
+                  {activeRule.fast_ocr ? ' · Fast OCR' : ' · Full OCR'}
+                </Text>
+              </View>
+              <Text style={{ color: colors.primary, fontWeight: '700' }}>{showRules ? 'Hide' : 'Edit'}</Text>
+            </Pressable>
+
+            {showRules && (
+              <View style={{ gap: 10, borderTopWidth: 1, borderTopColor: colors.border, paddingTop: 10 }}>
+                <Text style={styles.label}>Matching rule</Text>
+                <View style={styles.chipRow}>
+                  {MATCH_MODES.map((m) => (
+                    <Chip
+                      key={m.key}
+                      label={m.label}
+                      active={activeRule.match_mode === m.key}
+                      onPress={() => manage && setRuleDraft({ ...activeRule, match_mode: m.key })}
+                    />
+                  ))}
+                </View>
+                <Text style={styles.muted}>
+                  {MATCH_MODES.find((m) => m.key === activeRule.match_mode)?.desc}
+                </Text>
+
+                <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.text, fontWeight: '600' }}>Fast & Light Camera OCR</Text>
+                    <Text style={styles.muted}>Compresses & downsizes cropped box before OCR for faster reads.</Text>
+                  </View>
+                  <Switch
+                    value={activeRule.fast_ocr}
+                    disabled={!manage}
+                    onValueChange={(fast_ocr) => setRuleDraft({ ...activeRule, fast_ocr })}
+                  />
+                </View>
+
+                <View style={[styles.row, { justifyContent: 'space-between' }]}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ color: colors.text, fontWeight: '600' }}>Auto-pick only if 1 clear match</Text>
+                    <Text style={styles.muted}>
+                      When 2+ types share the same Size & Labels (e.g. SS400 vs plain), always show the list to pick.
+                    </Text>
+                  </View>
+                  <Switch
+                    value={activeRule.auto_pick_single}
+                    disabled={!manage}
+                    onValueChange={(auto_pick_single) => setRuleDraft({ ...activeRule, auto_pick_single })}
+                  />
+                </View>
+
+                <Field
+                  label="Ignored words (comma between, optional)"
+                  value={activeIgnoreText}
+                  onChangeText={(t) => manage && setIgnoreText(t)}
+                  editable={manage}
+                  autoCapitalize="characters"
+                  placeholder="e.g. PCS, QTY, UKURAN, HARAP CEK"
+                />
+
+                {manage && (ruleDraft !== null || ignoreText !== null) && (
+                  <View style={styles.row}>
+                    <Button
+                      title="Save scanner rules"
+                      style={{ flex: 1 }}
+                      loading={rulesBusy}
+                      onPress={saveRules}
+                    />
+                    <Button
+                      title="Reset"
+                      variant="outline"
+                      color={colors.muted}
+                      onPress={() => {
+                        setRuleDraft(null);
+                        setIgnoreText(null);
+                      }}
+                    />
+                  </View>
+                )}
+              </View>
+            )}
+          </Card>
+
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
             {TABS.map((t) => (
               <Chip

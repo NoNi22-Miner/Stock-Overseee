@@ -39,7 +39,16 @@ import {
 } from '../../lib/grades';
 import { cached, submitScan, useOnline, useQueue, type QueuedScan } from '../../lib/offline';
 import { useRecognition } from '../../lib/recognition';
-import { allowsDecimals, isSure, rankItems, spellingKey, splitName, type ItemMatch } from '../../lib/recognize';
+import {
+  allowsDecimals,
+  buildCatalogIndex,
+  isSure,
+  rankItems,
+  spellingKey,
+  splitName,
+  stripIgnoredWords,
+  type ItemMatch,
+} from '../../lib/recognize';
 import { identifyScanItems, type ScanHit } from '../../lib/scanItems';
 import { can } from '../../lib/roles';
 import { colors, fs, kindColor } from '../../lib/theme';
@@ -109,6 +118,7 @@ export default function ScanScreen() {
   const [pickFor, setPickFor] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
   const recognition = useRecognition();
+  const catalogIndex = useMemo(() => buildCatalogIndex(products), [products]);
   const [product, setProduct] = useState<Product | null>(null);
   /** The grade to move: the item's own grade, or another (its version with that grade is used / made). */
   const [gradeId, setGradeId] = useState<string | null>(null);
@@ -380,28 +390,33 @@ export default function ScanScreen() {
     loadBatchStock([hit]);
   }
 
-  /** Exact barcode / code first; then up to five items, each line graded on its own. */
+  /** Exact barcode / code first; fast indexed match by active scanner rules, showing tied Types to pick cleanly. */
   function findText(blocks: string[], list: Product[] = products) {
     const text = blocks.join(' ').trim();
     if (!text) return;
     setMessage(null);
     setLookedUp(text);
     setPicker(false);
-    const hits = identifyScanItems(blocks, list, recognition.dict, recognition.learned);
-    setScanHits(hits);
-    const parts = splitName(text, recognition.dict, true);
+    const activeIndex = list === products ? catalogIndex : buildCatalogIndex(list);
+    const ruleOpts = { config: recognition.config, index: activeIndex };
+    const hits = identifyScanItems(blocks, list, recognition.dict, recognition.learned, ruleOpts);
+    const processed = recognition.config.ignore_words.length
+      ? stripIgnoredWords(text, recognition.config.ignore_words)
+      : text;
+    const parts = splitName(processed, recognition.dict, true);
     setReadGrade(parts.gradeId);
     setNameGrade(hits[0]?.gradeId ?? mappedGradeId(parts, recognition.dict));
-    const seen = new Set<string>();
-    const found = hits.length
-      ? hits.map((h) => ({ product: h.product, score: h.score, learned: h.learned }))
-      : rankItems(blocks, list, recognition.dict, recognition.learned, 12)
-          .filter((m) => !seen.has(familyKey(m.product)) && !!seen.add(familyKey(m.product)))
-          .slice(0, 5);
-    setMatches(found);
     const singleLine = blocks.length === 1 && !/[\r\n]/.test(blocks[0]) && spellingKey(text).length <= 95;
     const keepList = batch.length > 0 || adding;
+
     if (hits.length > 1 || (keepList && hits.length >= 1)) {
+      const seen = new Set<string>();
+      setMatches(
+        hits
+          .map((h) => ({ product: h.product, score: h.score, learned: h.learned }))
+          .filter((m) => !seen.has(familyKey(m.product)) && !!seen.add(familyKey(m.product))),
+      );
+      setScanHits(hits);
       stockToken.current += 1;
       selection.current = { productId: null, grade: null };
       autoQty.current = null;
@@ -415,11 +430,51 @@ export default function ScanScreen() {
       loadBatchStock(hits);
       setPickFor(null);
       unknownCode.current = null;
-    } else if (hits.length === 1) {
+      return;
+    }
+
+    if (hits.length === 1) {
+      const hit = hits[0];
+      const seen = new Set<string>();
+      const altList = (hit.alternatives?.length ? hit.alternatives : [{ product: hit.product, score: hit.score, learned: hit.learned }])
+        .filter((m) => !seen.has(familyKey(m.product)) && !!seen.add(familyKey(m.product)))
+        .slice(0, 8);
+      setMatches(altList);
+      const canAuto = recognition.config.auto_pick_single && !!hit.sure;
+      if (canAuto) {
+        setScanHits(hits);
+        setBatch([]);
+        setAdding(false);
+        choose(hit.product, false, hit.gradeId);
+        return;
+      }
+      // Multiple types matched (e.g. PLAT BESI SS400 vs PLAT BESI): let user pick which type!
+      setScanHits([]);
+      stockToken.current += 1;
+      selection.current = { productId: null, grade: null };
+      autoQty.current = null;
       setBatch([]);
-      setAdding(false);
-      choose(hits[0].product, false, hits[0].gradeId);
-    } else if (isSure(found)) {
+      setProduct(null);
+      const strongCount = altList.filter((m) => m.score >= 0.78).length;
+      setPickFor(strongCount < 2 && singleLine ? text : null);
+      unknownCode.current = null;
+      const altIds = altList.map((m) => m.product.id);
+      if (altIds.length) {
+        stockForProducts(altIds)
+          .then((fresh) => setStockRows((prev) => [...prev.filter((s) => !altIds.includes(s.product_id)), ...fresh]))
+          .catch(() => {});
+      }
+      return;
+    }
+
+    setScanHits([]);
+    const seen = new Set<string>();
+    const found = rankItems(blocks, list, recognition.dict, recognition.learned, 12, ruleOpts)
+      .filter((m) => !seen.has(familyKey(m.product)) && !!seen.add(familyKey(m.product)))
+      .slice(0, 8);
+    setMatches(found);
+
+    if (recognition.config.auto_pick_single && isSure(found)) {
       const mapped = mappedGradeId(parts, recognition.dict);
       if (keepList) addBatchLine(found[0].product, mapped);
       else choose(found[0].product, false, mapped);
@@ -431,8 +486,15 @@ export default function ScanScreen() {
       autoQty.current = null;
       setBatch([]);
       setProduct(null);
-      setPickFor(found.length && singleLine ? text : null);
+      const strongCount = found.filter((m) => m.score >= 0.78).length;
+      setPickFor(found.length && strongCount < 2 && singleLine ? text : null);
       unknownCode.current = found.length ? null : text;
+      const foundIds = found.map((m) => m.product.id);
+      if (foundIds.length) {
+        stockForProducts(foundIds)
+          .then((fresh) => setStockRows((prev) => [...prev.filter((s) => !foundIds.includes(s.product_id)), ...fresh]))
+          .catch(() => {});
+      }
     }
   }
 
@@ -872,6 +934,7 @@ export default function ScanScreen() {
             embedded
             visible
             initialMode="words"
+            fastMode={recognition.config.fast_ocr}
             onClose={() => setCameraAside(false)}
             onScanned={(c) => {
               setReadText(null);
@@ -1003,7 +1066,7 @@ export default function ScanScreen() {
         )}
         <TextInput
           style={styles.input}
-          placeholder="…or type a name / code (or use a USB scanner), then Enter"
+          placeholder="…or type size + label (e.g. 15mmx4x8 KP NS), code, then Enter"
           placeholderTextColor={colors.muted}
           value={code}
           onChangeText={setCode}
@@ -1012,6 +1075,23 @@ export default function ScanScreen() {
           autoCorrect={false}
           returnKeyType="search"
         />
+        <Pressable
+          onPress={() => router.push('/recognition')}
+          style={({ pressed }) => [{ alignSelf: 'flex-start' }, pressed && { opacity: 0.6 }]}
+        >
+          <Text style={[styles.muted, { fontSize: fs(12) }]}>
+            Scanner rule:{' '}
+            <Text style={{ color: colors.primary, fontWeight: '700', fontSize: fs(12) }}>
+              {recognition.config.match_mode === 'size_label'
+                ? 'Size + Label (Fast)'
+                : recognition.config.match_mode === 'balanced'
+                  ? 'Balanced'
+                  : 'Full Name'}
+              {recognition.config.fast_ocr ? ' · Fast OCR' : ''}
+            </Text>{' '}
+            (tap to change)
+          </Text>
+        </Pressable>
 
         {message && (
           <Card style={{ borderColor: message.ok ? colors.in : colors.out }}>
@@ -1140,6 +1220,28 @@ export default function ScanScreen() {
                       {formatQty(Number(line.qty.replace(',', '.')) - have)} will go to Consolidation
                     </Text>
                   )}
+                  {!line.hit.sure && (line.hit.alternatives?.length ?? 0) > 1 && (
+                    <View style={[styles.chipRow, { marginTop: 2 }]}>
+                      {line.hit.alternatives!.slice(0, 4).map((alt) => (
+                        <Chip
+                          key={alt.product.id}
+                          label={alt.product.name}
+                          active={alt.product.id === line.hit.product.id}
+                          color={colors.primary}
+                          onPress={() => {
+                            const altHit: ScanHit = {
+                              ...line.hit,
+                              product: alt.product,
+                              score: alt.score,
+                              gradeId: alt.product.structured ? (line.hit.gradeId ?? alt.product.grade_id ?? standardId) : alt.product.grade_id,
+                            };
+                            setBatch((rows) => rows.map((r) => (r.key === line.key ? { ...r, hit: altHit } : r)));
+                            loadBatchStock([altHit]);
+                          }}
+                        />
+                      ))}
+                    </View>
+                  )}
                   {!!line.error && <Text style={{ color: colors.out }}>{line.error}</Text>}
                 </View>
               );
@@ -1195,14 +1297,25 @@ export default function ScanScreen() {
           </Card>
         )}
 
-        {/* No clear match: let the user pick from the possible items */}
+        {/* No clear match: let the user pick the Type */}
         {lookedUp && !product && !picker && scanHits.length === 0 && matches.length > 0 && (
           <Card style={{ gap: 8 }}>
-            <Text style={styles.title}>Which item is it?</Text>
-            <Text style={styles.muted}>Possible items for “{lookedUp}”, best first</Text>
-            {matches.map((m) => (
-              <MatchRow key={m.product.id} m={m} onPress={() => choose(m.product, true)} />
-            ))}
+            <Text style={styles.title}>Choose type / item</Text>
+            <Text style={styles.muted}>Matches for “{lookedUp}”</Text>
+            {matches.map((m) => {
+              const locId = mode === 'IN' ? toId : fromId;
+              const locCode = (mode === 'IN' ? toLoc : fromLoc)?.code ?? null;
+              const qtyHere = locId ? stockRows.find((s) => s.product_id === m.product.id && s.location_id === locId)?.qty ?? null : null;
+              return (
+                <MatchRow
+                  key={m.product.id}
+                  m={m}
+                  locCode={locCode}
+                  stockQty={qtyHere}
+                  onPress={() => choose(m.product, !!pickFor)}
+                />
+              );
+            })}
             <Button title="Not here? Narrow down by tapping" variant="outline" onPress={() => setPicker(true)} />
           </Card>
         )}
@@ -1390,6 +1503,7 @@ export default function ScanScreen() {
       {!splitCamera && (
       <BarcodeScanner
         visible={camera}
+        fastMode={recognition.config.fast_ocr}
         onClose={() => setCamera(false)}
         onScanned={(c) => {
           setCamera(false);
@@ -1411,7 +1525,17 @@ export default function ScanScreen() {
 
 const PART_LABEL = { category: 'Category', grade: 'Grade', label: 'Label', size: 'Size', brand: 'Brand', mark: 'Mark' };
 
-function MatchRow({ m, onPress }: { m: ItemMatch; onPress: () => void }) {
+function MatchRow({
+  m,
+  locCode,
+  stockQty,
+  onPress,
+}: {
+  m: ItemMatch;
+  locCode?: string | null;
+  stockQty?: number | null;
+  onPress: () => void;
+}) {
   const pct = Math.round(m.score * 100);
   const checks = Object.entries(m.checks ?? {}).filter(([, v]) => v !== 'unread') as [
     keyof typeof PART_LABEL,
@@ -1444,6 +1568,7 @@ function MatchRow({ m, onPress }: { m: ItemMatch; onPress: () => void }) {
         )}
         <Text style={styles.muted}>
           {m.product.barcode} · {m.product.unit}
+          {locCode && stockQty != null ? ` · ${locCode}: ${formatQty(stockQty)}` : ''}
           {m.learned ? ' · picked before for this text' : ''}
         </Text>
       </View>

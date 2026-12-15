@@ -3,8 +3,14 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { getMyTeam, listCategories, listSpellings, listTerms } from './api';
 import { cached, learnSpelling, pendingSpellings } from './offline';
-import { buildDictionary, spellingKey, type Dictionary } from './recognize';
-import type { Category, Term } from './types';
+import {
+  buildDictionary,
+  DEFAULT_RECOGNITION_CONFIG,
+  normalizeRecognitionConfig,
+  spellingKey,
+  type Dictionary,
+} from './recognize';
+import type { Category, RecognitionConfig, Term } from './types';
 
 export type RecognitionData = {
   categories: Category[];
@@ -12,9 +18,16 @@ export type RecognitionData = {
   spellings: [string, string][];
   /** teams.default_grade_id. Null means the grade named B. */
   defaultGradeId: string | null;
+  config?: RecognitionConfig;
 };
 
-const EMPTY: RecognitionData = { categories: [], terms: [], spellings: [], defaultGradeId: null };
+const EMPTY: RecognitionData = {
+  categories: [],
+  terms: [],
+  spellings: [],
+  defaultGradeId: null,
+  config: DEFAULT_RECOGNITION_CONFIG,
+};
 
 function withGradeFields(r: RecognitionData): RecognitionData {
   return {
@@ -22,6 +35,7 @@ function withGradeFields(r: RecognitionData): RecognitionData {
     terms: (r.terms ?? []).map((t) => ({ ...t, target_grade_id: t.target_grade_id ?? null })),
     spellings: r.spellings ?? [],
     defaultGradeId: r.defaultGradeId ?? null,
+    config: normalizeRecognitionConfig(r.config),
   };
 }
 
@@ -37,6 +51,7 @@ async function fetchRecognition(): Promise<RecognitionData> {
     terms,
     spellings: spellings.map((s) => [s.spelling, s.product_id]),
     defaultGradeId: team?.default_grade_id ?? null,
+    config: normalizeRecognitionConfig(team?.recognition_config),
   };
 }
 
@@ -77,6 +92,7 @@ export function useRecognition() {
     };
   }, []);
 
+  const config: RecognitionConfig = useMemo(() => normalizeRecognitionConfig(data.config), [data.config]);
   const dict: Dictionary = useMemo(() => buildDictionary(data.categories, data.terms), [data]);
   const learned = useMemo(() => new Map([...data.spellings, ...local]), [data.spellings, local]);
 
@@ -89,5 +105,5 @@ export function useRecognition() {
     learnSpelling(key, productId).catch(() => {});
   }, []);
 
-  return { data, dict, learned, learn, reload, fromCache, error };
+  return { data, config, dict, learned, learn, reload, fromCache, error };
 }

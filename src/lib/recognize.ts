@@ -3,7 +3,30 @@
 //   Category · Grade · Labels · Size · Brand · Marks
 // and ranks items by how many parts agree. Runs on the phone, so it also works offline.
 import { scoreText } from './match';
-import type { Category, Product, SizeBox, Term, TermKind } from './types';
+import type { Category, Product, RecognitionConfig, RecognitionMatchMode, SizeBox, Term, TermKind } from './types';
+
+export const DEFAULT_RECOGNITION_CONFIG: RecognitionConfig = {
+  match_mode: 'size_label',
+  fast_ocr: true,
+  auto_pick_single: true,
+  ignore_words: [],
+};
+
+export function normalizeRecognitionConfig(raw?: Partial<RecognitionConfig> | null): RecognitionConfig {
+  const mode: RecognitionMatchMode =
+    raw?.match_mode === 'full' || raw?.match_mode === 'balanced' || raw?.match_mode === 'size_label'
+      ? raw.match_mode
+      : DEFAULT_RECOGNITION_CONFIG.match_mode;
+  const ignore_words = Array.isArray(raw?.ignore_words)
+    ? [...new Set(raw.ignore_words.map((w) => cleanText(String(w ?? ''))).filter(Boolean))].slice(0, 40)
+    : [];
+  return {
+    match_mode: mode,
+    fast_ocr: raw?.fast_ocr ?? DEFAULT_RECOGNITION_CONFIG.fast_ocr,
+    auto_pick_single: raw?.auto_pick_single ?? DEFAULT_RECOGNITION_CONFIG.auto_pick_single,
+    ignore_words,
+  };
+}
 
 // Units -----------------------------------------------------------------------------------------
 
@@ -23,6 +46,18 @@ export function cleanText(s: string) {
     .replace(/[×✕]/g, 'X')
     .replace(/\s+/g, ' ')
     .trim();
+}
+
+export function stripIgnoredWords(input: string, ignoreWords: string[]): string {
+  if (!ignoreWords.length) return input;
+  let out = ` ${cleanText(input)} `;
+  for (const w of ignoreWords) {
+    const word = cleanText(w);
+    if (!word) continue;
+    const escaped = word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    out = out.replace(new RegExp(`(?<=^|\\s)${escaped}(?=\\s|$)`, 'g'), ' ');
+  }
+  return out.replace(/\s+/g, ' ').trim();
 }
 
 /** Common OCR confusions (O/0, I/L/1, S/5, B/8), one character for one, so positions stay the same. */
@@ -188,6 +223,18 @@ function measureMatches(a: SizeMeasure, b: SizeMeasure): boolean {
   return Math.abs(a.raw - b.raw) <= 1e-6;
 }
 
+function sizeMeasuresAgree(read: SizeMeasure[], item: SizeMeasure[]): boolean {
+  if (!read.length) return true;
+  if (!item.length || !measureMatches(read[0], item[0])) return false;
+  let j = 1;
+  for (let i = 1; i < read.length; i++) {
+    while (j < item.length && !measureMatches(read[i], item[j])) j++;
+    if (j >= item.length) return false;
+    j++;
+  }
+  return true;
+}
+
 /**
  * Sizes agree when every number read is in the item's size, in order, starting with the first
  * (main) one. Missing numbers (a length left out, an OD in brackets) don't count against it.
@@ -206,17 +253,7 @@ export function sizeAgrees(read: number[], item: number[]) {
 
 /** Unit-aware size agreement (treats e.g. 6m == 600cm == 6000mm). */
 export function sizeBoxesAgree(readBoxes: string[], itemBoxes: string[]): boolean {
-  const read = sizeMeasures(readBoxes);
-  const item = sizeMeasures(itemBoxes);
-  if (!read.length) return true;
-  if (!item.length || !measureMatches(read[0], item[0])) return false;
-  let j = 1;
-  for (let i = 1; i < read.length; i++) {
-    while (j < item.length && !measureMatches(read[i], item[j])) j++;
-    if (j >= item.length) return false;
-    j++;
-  }
-  return true;
+  return sizeMeasuresAgree(sizeMeasures(readBoxes), sizeMeasures(itemBoxes));
 }
 
 /**
@@ -416,65 +453,177 @@ export type ItemMatch = {
   learned?: boolean;
 };
 
-const W = { category: 3, size: 3, brand: 2, label: 1.5, grade: 1, mark: 1.5 };
+export type CatalogIndex = {
+  active: Product[];
+  byBarcode: Map<string, Product>;
+  measures: SizeMeasure[][];
+  byFirstMm: Map<number, number[]>;
+  byFirstRaw: Map<number, number[]>;
+  byTag: Map<string, number[]>;
+};
 
-function scoreParts(read: Parts, p: Product): Omit<ItemMatch, 'product'> {
+const addIdx = <K>(map: Map<K, number[]>, key: K, idx: number) => {
+  const list = map.get(key);
+  if (list) list.push(idx);
+  else map.set(key, [idx]);
+};
+
+/** Precomputes O(1) lookup buckets so scanning/searching stays instantaneous and light on mobile. */
+export function buildCatalogIndex(products: Product[]): CatalogIndex {
+  const active = products.filter((p) => p.is_active);
+  const byBarcode = new Map<string, Product>();
+  const measures: SizeMeasure[][] = new Array(active.length);
+  const byFirstMm = new Map<number, number[]>();
+  const byFirstRaw = new Map<number, number[]>();
+  const byTag = new Map<string, number[]>();
+
+  for (let idx = 0; idx < active.length; idx++) {
+    const p = active[idx];
+    const code = p.barcode?.trim().toUpperCase();
+    if (code && !byBarcode.has(code)) byBarcode.set(code, p);
+
+    const m = sizeMeasures(p.size ?? []);
+    measures[idx] = m;
+    if (m.length) {
+      const first = m[0];
+      addIdx(byFirstRaw, Math.round(first.raw * 1000), idx);
+      if (first.metricMm != null) addIdx(byFirstMm, Math.round(first.metricMm * 100), idx);
+    }
+    if (p.category_id) addIdx(byTag, `cat:${p.category_id}`, idx);
+    if (p.brand_id) addIdx(byTag, `brd:${p.brand_id}`, idx);
+    for (const id of p.label_ids ?? []) addIdx(byTag, `lbl:${id}`, idx);
+    for (const id of p.mark_ids ?? []) addIdx(byTag, `mrk:${id}`, idx);
+  }
+  return { active, byBarcode, measures, byFirstMm, byFirstRaw, byTag };
+}
+
+const MODE_WEIGHTS: Record<
+  RecognitionMatchMode,
+  {
+    category: number;
+    size: number;
+    brand: number;
+    label: number;
+    grade: number;
+    mark: number;
+    unreadCat: number;
+    unreadGrade: number;
+    unreadBrand: number;
+    unreadLabel: number;
+    unreadMark: number;
+    unreadSize: number;
+  }
+> = {
+  size_label: {
+    category: 1.5,
+    size: 4,
+    brand: 2.5,
+    label: 2.5,
+    grade: 0.5,
+    mark: 2,
+    unreadCat: 0.02,
+    unreadGrade: 0.01,
+    unreadBrand: 0.03,
+    unreadLabel: 0.02,
+    unreadMark: 0.03,
+    unreadSize: 0.05,
+  },
+  balanced: {
+    category: 2.5,
+    size: 3.5,
+    brand: 2,
+    label: 2,
+    grade: 1,
+    mark: 1.5,
+    unreadCat: 0.12,
+    unreadGrade: 0.12,
+    unreadBrand: 0.2,
+    unreadLabel: 0.15,
+    unreadMark: 0.3,
+    unreadSize: 0.2,
+  },
+  full: {
+    category: 3,
+    size: 3,
+    brand: 2,
+    label: 1.5,
+    grade: 1,
+    mark: 1.5,
+    unreadCat: 0.3,
+    unreadGrade: 0.3,
+    unreadBrand: 0.5,
+    unreadLabel: 0.5,
+    unreadMark: 0.6,
+    unreadSize: 0.3,
+  },
+};
+
+function scoreParts(
+  read: Parts,
+  readMeasures: SizeMeasure[],
+  p: Product,
+  itemMeasures: SizeMeasure[],
+  mode: RecognitionMatchMode,
+): Omit<ItemMatch, 'product'> {
+  const W = MODE_WEIGHTS[mode];
   let got = 0;
   let total = 0;
   const checks: NonNullable<ItemMatch['checks']> = {};
-  const one = (key: 'category' | 'grade' | 'brand', r: string | null, i: string | null, unread: number) => {
+  const one = (
+    key: 'category' | 'grade' | 'brand',
+    w: number,
+    r: string | null,
+    i: string | null,
+    unread: number,
+  ) => {
     if (r) {
-      total += W[key];
-      if (r === i) got += W[key];
+      total += w;
+      if (r === i) got += w;
       checks[key] = r === i ? 'match' : 'differs';
     } else if (i) {
       total += unread;
       checks[key] = 'unread';
     }
   };
-  one('category', read.categoryId, p.category_id, 0.3);
-  one('grade', read.gradeId, p.grade_id, 0.3);
-  one('brand', read.brandId, p.brand_id, 0.5);
+  one('category', W.category, read.categoryId, p.category_id, W.unreadCat);
+  one('grade', W.grade, read.gradeId, p.grade_id, W.unreadGrade);
+  one('brand', W.brand, read.brandId, p.brand_id, W.unreadBrand);
 
-  const many = (key: 'label' | 'mark', r: string[], i: string[], unread: number) => {
+  const many = (key: 'label' | 'mark', w: number, r: string[], i: string[], unread: number) => {
     let differs = false;
     let matched = false;
     for (const id of new Set([...r, ...i])) {
       const inR = r.includes(id);
       const inI = i.includes(id);
-      if (inR) total += W[key];
+      if (inR) total += w;
       if (inR && inI) {
-        got += W[key];
+        got += w;
         matched = true;
       } else if (inR) differs = true;
       else total += unread;
     }
     if (r.length || i.length) checks[key] = differs ? 'differs' : matched ? 'match' : 'unread';
   };
-  many('label', read.labelIds, p.label_ids ?? [], 0.5);
-  // A mark that was not read counts more, so "VM" ranks above "VM*" when no * is on the paper.
-  many('mark', read.markIds, p.mark_ids ?? [], 0.6);
+  many('label', W.label, read.labelIds, p.label_ids ?? [], W.unreadLabel);
+  many('mark', W.mark, read.markIds, p.mark_ids ?? [], W.unreadMark);
 
   let sizeDiffers = false;
-  const rn = sizeNumbers(read.size);
-  // Items without a size (e.g. BARANG BAN BEKAS) are not judged on numbers.
-  if (rn.length && p.size?.length) {
+  if (readMeasures.length && itemMeasures.length) {
     total += W.size;
-    if (sizeBoxesAgree(read.size, p.size ?? [])) {
+    if (sizeMeasuresAgree(readMeasures, itemMeasures)) {
       got += W.size;
       checks.size = 'match';
     } else {
       sizeDiffers = true;
       checks.size = 'differs';
     }
-  } else if (p.size?.length) {
-    total += 0.3;
+  } else if (itemMeasures.length) {
+    total += W.unreadSize;
     checks.size = 'unread';
   }
 
   let score = total ? got / total : 0;
-  // A different size is never a sure match, and neither is a size that was only partly understood.
-  if (sizeDiffers) score = Math.min(score * 0.6, 0.55);
+  if (sizeDiffers) score = Math.min(score * 0.6, mode === 'size_label' ? 0.45 : 0.55);
   else if (read.sizeDoubt) score = Math.min(score, 0.79);
   return { score, checks, sizeDiffers };
 }
@@ -489,9 +638,44 @@ function candidates(blocks: string[]) {
 /** The key a learned spelling is saved under (keeps symbols, so VM and VM(*) stay apart). */
 export const spellingKey = (text: string) => cleanText(text);
 
+function candidateIndicesForReads(
+  reads: { parts: Parts; measures: SizeMeasure[] }[],
+  index: CatalogIndex,
+  includeTagsOnSizeMiss: boolean,
+): number[] | null {
+  const set = new Set<number>();
+  for (const { parts, measures } of reads) {
+    let sizeHits: number[] | undefined;
+    if (measures.length) {
+      const first = measures[0];
+      if (first.metricMm != null) {
+        sizeHits = index.byFirstMm.get(Math.round(first.metricMm * 100));
+        if (sizeHits) for (const idx of sizeHits) set.add(idx);
+      }
+      const rawHits = index.byFirstRaw.get(Math.round(first.raw * 1000));
+      if (rawHits) {
+        for (const idx of rawHits) set.add(idx);
+        if (!sizeHits?.length) sizeHits = rawHits;
+      }
+    }
+    if (!measures.length || (includeTagsOnSizeMiss && !sizeHits?.length)) {
+      const tagKeys = [
+        ...(parts.categoryId ? [`cat:${parts.categoryId}`] : []),
+        ...(parts.brandId ? [`brd:${parts.brandId}`] : []),
+        ...parts.labelIds.map((id) => `lbl:${id}`),
+        ...parts.markIds.map((id) => `mrk:${id}`),
+      ];
+      for (const k of tagKeys) {
+        for (const idx of index.byTag.get(k) ?? []) set.add(idx);
+      }
+    }
+  }
+  return set.size > 0 ? [...set] : null;
+}
+
 /**
  * Items ranked by how well they fit the text (camera words or typed).
- * `learned`: spellings saved earlier (spelling key -> product id).
+ * Uses `index` + `config.match_mode` when provided for fast, light matching on mobile.
  */
 export function rankItems(
   blocks: string[],
@@ -499,43 +683,85 @@ export function rankItems(
   dict: Dictionary,
   learned: Map<string, string> = new Map(),
   limit = 6,
+  options?: { config?: Partial<RecognitionConfig>; index?: CatalogIndex },
 ): ItemMatch[] {
+  const cfg = normalizeRecognitionConfig(options?.config);
   const texts = candidates(blocks);
   if (!texts.length) return [];
-  const active = products.filter((p) => p.is_active);
+
+  const idx = options?.index;
+  const active = idx ? idx.active : products.filter((p) => p.is_active);
 
   for (const t of texts) {
+    const codeHit = idx
+      ? idx.byBarcode.get(t.trim().toUpperCase())
+      : active.find((p) => p.barcode.trim().toLowerCase() === t.trim().toLowerCase());
+    if (codeHit) return [{ product: codeHit, score: 1 }];
     const id = learned.get(spellingKey(t));
     const hit = id && active.find((p) => p.id === id);
     if (hit) return [{ product: hit, score: 1, learned: true }];
   }
 
-  const reads = texts.map((t) => splitName(t, dict, true));
-  // Only texts where at least two parts were found are compared part by part.
-  const useful = reads.filter(
-    (r) =>
-      [r.categoryId, r.gradeId, r.brandId, r.size.length ? 'size' : null].filter(Boolean).length +
-        r.labelIds.length +
-        r.markIds.length >=
-      2,
-  );
+  const parsed = texts.map((t) => {
+    const cleaned = cfg.ignore_words.length ? stripIgnoredWords(t, cfg.ignore_words) : t;
+    const parts = splitName(cleaned, dict, true);
+    return { text: cleaned, parts, measures: sizeMeasures(parts.size) };
+  });
+
+  const useful = parsed.filter(({ parts, measures }) => {
+    const tagCount = parts.labelIds.length + parts.markIds.length + (parts.brandId ? 1 : 0);
+    const baseParts =
+      [parts.categoryId, parts.gradeId, parts.brandId, measures.length ? 'size' : null].filter(Boolean).length +
+      parts.labelIds.length +
+      parts.markIds.length;
+    if (cfg.match_mode === 'size_label') {
+      return (measures.length > 0 && (tagCount >= 1 || parts.categoryId != null || parts.size.length >= 2)) || baseParts >= 2;
+    }
+    return baseParts >= 2;
+  });
 
   const best = new Map<string, ItemMatch>();
-  for (const product of active) {
-    let top: ItemMatch = { product, score: 0 };
-    if (product.structured) {
-      for (const r of useful) {
-        const s = scoreParts(r, product);
+  if (useful.length) {
+    const poolIndices = idx ? candidateIndicesForReads(useful, idx, cfg.match_mode !== 'size_label') : null;
+    const indices = poolIndices ?? Array.from({ length: active.length }, (_, i) => i);
+
+    for (const i of indices) {
+      const product = active[i];
+      if (!product.structured) continue;
+      const itemM = idx ? idx.measures[i] : sizeMeasures(product.size ?? []);
+      let top: ItemMatch = { product, score: 0 };
+      for (const { parts, measures } of useful) {
+        const s = scoreParts(parts, measures, product, itemM, cfg.match_mode);
         if (s.score > top.score) top = { product, ...s };
       }
+      if (top.score >= 0.35) best.set(product.id, top);
     }
-    // Plain-name comparison: for items not split into parts yet, or when no parts were read.
-    if (!product.structured || !useful.length) {
-      const plain = Math.max(0, ...texts.map((t) => scoreText(t, product)));
-      if (plain > top.score) top = { product, score: plain };
+
+    // If strict size bucket found nothing structured (e.g. a digit OCR typo), fall back cleanly to tags + plain text
+    if (!best.size && idx && poolIndices) {
+      const tagPool = candidateIndicesForReads(useful, idx, true) ?? [];
+      for (const i of tagPool) {
+        const product = active[i];
+        if (!product.structured) continue;
+        const itemM = idx.measures[i];
+        let top: ItemMatch = { product, score: 0 };
+        for (const { parts, measures } of useful) {
+          const s = scoreParts(parts, measures, product, itemM, cfg.match_mode);
+          if (s.score > top.score) top = { product, ...s };
+        }
+        if (top.score >= 0.35) best.set(product.id, top);
+      }
     }
-    if (top.score >= 0.35) best.set(product.id, top);
   }
+
+  // Plain-name fallback for unstructured items or when no structured matches were found
+  for (const product of active) {
+    if (product.structured && useful.length && best.size > 0) continue;
+    const plain = Math.max(0, ...parsed.map((x) => scoreText(x.text, product)));
+    const prev = best.get(product.id);
+    if (plain >= 0.35 && (!prev || plain > prev.score)) best.set(product.id, { product, score: plain });
+  }
+
   return [...best.values()]
     .sort((a, b) => b.score - a.score || a.product.name.localeCompare(b.product.name))
     .slice(0, limit);
