@@ -43,6 +43,8 @@ export function BarcodeScanner(props: {
   initialMode?: Mode;
   /** Fill the parent instead of a full-screen modal, so a landscape scan can sit beside the form. */
   embedded?: boolean;
+  /** Faster capture + resized crop before OCR (lighter & quicker on mobile). */
+  fastMode?: boolean;
 }) {
   if (props.embedded) {
     return (
@@ -66,18 +68,22 @@ function ScannerBody({
   onText,
   initialMode = 'barcode',
   embedded = false,
+  fastMode = true,
 }: {
   onClose: () => void;
   onScanned: (code: string) => void;
   onText?: (blocks: string[]) => void;
   initialMode?: Mode;
   embedded?: boolean;
+  fastMode?: boolean;
 }) {
   const insets = useSafeAreaInsets();
   const topGap = embedded ? 8 : insets.top + 8;
   const bottomGap = (embedded ? 12 : Math.max(insets.bottom, 16)) + 56;
   const [permission, requestPermission] = useCameraPermissions();
   const [torch, setTorch] = useState(false);
+  const [fastOverride, setFastOverride] = useState<boolean | null>(null);
+  const fast = fastOverride ?? fastMode;
   const [mode, setMode] = useState<Mode>(onText ? initialMode : 'barcode');
   const [shape, setShape] = useState<Shape>('wide');
   const [reading, setReading] = useState(false);
@@ -103,17 +109,20 @@ function ScannerBody({
     setProblem(null);
     setReading(true);
     try {
-      const photo = await camera.current.takePictureAsync({ quality: 0.9, skipProcessing: false });
+      const photo = await camera.current.takePictureAsync({
+        quality: fast ? 0.72 : 0.9,
+        skipProcessing: fast,
+      });
       if (!photo?.uri) throw new Error('No photo');
       const read = async (uri: string) => (await extractTextFromImage(uri)).map((b) => b.trim()).filter(Boolean);
       const aim = frameRef.current ?? defaultWordsFrame(view.width, view.height, shape);
       let blocks: string[] = [];
       try {
-        const aligned = await alignToView(photo, view);
-        const boxUri = await cropToBox(aligned, view, aim);
+        const aligned = await alignToView(photo, view, fast);
+        const boxUri = await cropToBox(aligned, view, aim, fast);
         if (boxUri) blocks = await read(boxUri);
       } catch {
-        // could not crop: read the whole photo below
+        // could not crop: fall back to the full photo below
       }
       if (!blocks.length) blocks = await read(photo.uri);
       if (!blocks.length) {
@@ -229,6 +238,11 @@ function ScannerBody({
               <Text style={s.barText}>{torch ? 'Light off' : 'Light on'}</Text>
             </Pressable>
             {wordsMode && (
+              <Pressable style={s.barBtn} onPress={() => setFastOverride(!fast)}>
+                <Text style={s.barText}>{fast ? 'Fast OCR' : 'Full OCR'}</Text>
+              </Pressable>
+            )}
+            {wordsMode && (
               <Pressable
                 style={s.barBtn}
                 onPress={() => setShape((current) => (current === 'wide' ? 'tall' : 'wide'))}
@@ -320,6 +334,7 @@ function frameBox(w: number, h: number, words: boolean) {
 async function alignToView(
   photo: { uri: string; width: number; height: number },
   view: { width: number; height: number },
+  fast: boolean,
 ) {
   const { width: pw, height: ph, uri } = photo;
   if (!pw || !ph || !view.width || !view.height) return photo;
@@ -327,19 +342,19 @@ async function alignToView(
   const ctx = ImageManipulator.manipulate(uri);
   ctx.rotate(90);
   const image = await ctx.renderAsync();
-  const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.92 });
+  const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: fast ? 0.8 : 0.92 });
   return { uri: saved.uri, width: ph, height: pw };
 }
 
 /**
  * Cuts the photo down to the frame the person sees (plus a small margin so the No column and the
- * quantities are not clipped). The preview fills the view ("cover"), so the frame maps onto the
- * photo by that same scale.
+ * quantities are not clipped), and downsizes wide captures in Fast OCR mode for speed.
  */
 async function cropToBox(
   photo: { uri: string; width: number; height: number },
   view: { width: number; height: number },
   box: Rect,
+  fast: boolean,
 ) {
   const { width: pw, height: ph } = photo;
   if (!pw || !ph || !view.width || !view.height) return null;
@@ -356,8 +371,11 @@ async function cropToBox(
   if (width < 20 || height < 10) return null;
   const ctx = ImageManipulator.manipulate(photo.uri);
   ctx.crop({ originX: Math.round(x), originY: Math.round(y), width: Math.round(width), height: Math.round(height) });
+  if (fast && Math.round(width) > 1280) {
+    ctx.resize({ width: 1280 });
+  }
   const image = await ctx.renderAsync();
-  const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: 0.95 });
+  const saved = await image.saveAsync({ format: SaveFormat.JPEG, compress: fast ? 0.78 : 0.95 });
   return saved.uri;
 }
 

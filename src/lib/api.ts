@@ -10,6 +10,7 @@ import type {
   MovementKind,
   MovementRow,
   Product,
+  RecognitionConfig,
   ShortageStatus,
   StockRow,
   StockShortageRow,
@@ -358,7 +359,14 @@ export async function createTeam(teamName: string, displayName: string): Promise
 }
 
 export async function getMyTeam(): Promise<Team | null> {
-  return check(await supabase.from('teams').select('id, name, default_grade_id').maybeSingle());
+  return check(await supabase.from('teams').select('id, name, default_grade_id, recognition_config').maybeSingle());
+}
+
+/** Team Leader or Oversee: save scanner & recognition rules across the team. */
+export async function saveRecognitionConfig(config: RecognitionConfig): Promise<RecognitionConfig> {
+  const { data, error } = await supabase.rpc('set_recognition_config', { p_config: config });
+  if (error) throw new Error(error.message);
+  return data as RecognitionConfig;
 }
 
 /** Team Leader or Oversee. The grade named B is used while this is unset. */
