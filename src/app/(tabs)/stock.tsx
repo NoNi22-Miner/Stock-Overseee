@@ -3,7 +3,7 @@ import { useCallback, useMemo, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, TextInput, View } from 'react-native';
 import { LocationPicker } from '../../components/LocationPicker';
 import { Chip, Empty, styles, Text } from '../../components/ui';
-import { formatQty, listLocations, listProducts, lowStockCounts, stockAtLocation } from '../../lib/api';
+import { formatQty, listLocations, listProducts, lowStockCounts, openShortageCount, stockAtLocation } from '../../lib/api';
 import { useLocationAccess } from '../../lib/auth';
 import { familyKey, familyName, gradeOrder, gradeShort } from '../../lib/grades';
 import { cached } from '../../lib/offline';
@@ -29,6 +29,7 @@ export default function StockScreen() {
   const [locationId, setLocationId] = useState<string | null>(null);
   const [rows, setRows] = useState<StockRow[]>([]);
   const [lowCounts, setLowCounts] = useState<Record<string, number>>({});
+  const [openShortages, setOpenShortages] = useState(0);
   const [search, setSearch] = useState('');
   const [lowOnly, setLowOnly] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -42,20 +43,22 @@ export default function StockScreen() {
       setLocations(locs);
       const current = locs.find((l) => l.id === locationId)?.id ?? locs[0]?.id ?? null;
       setLocationId(current);
-      const [stock, low, prods] = await Promise.all([
+      const [stock, low, prods, shortages] = await Promise.all([
         current ? stockAtLocation(current) : Promise.resolve([]),
         lowStockCounts(),
         cached('products', listProducts).catch(() => null),
+        openShortageCount(),
       ]);
       setRows(stock);
       setLowCounts(low);
+      setOpenShortages(shortages);
       if (prods) setProducts(prods.value);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [locationId]);
+  }, [locationId, canUse]);
 
   useFocusEffect(
     useCallback(() => {
@@ -140,13 +143,21 @@ export default function StockScreen() {
           onChangeText={setSearch}
           returnKeyType="search"
         />
-        <View style={styles.row}>
+        <View style={[styles.row, { flexWrap: 'wrap' }]}>
           <Chip
             label={`Low stock${lowHere ? ` (${lowHere})` : ''}`}
             active={lowOnly}
             onPress={() => setLowOnly((v) => !v)}
             color={colors.warn}
           />
+          {openShortages > 0 && (
+            <Chip
+              label={`Consolidation (${openShortages})`}
+              active={false}
+              onPress={() => router.push('/shortages')}
+              color={colors.out}
+            />
+          )}
           <Text style={styles.muted}>
             {shown.length} item{shown.length === 1 ? '' : 's'}
             {hiddenZero > 0 ? ` · ${hiddenZero} with 0 stock hidden` : ''}

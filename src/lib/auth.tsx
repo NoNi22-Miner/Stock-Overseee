@@ -236,12 +236,12 @@ export function useRole(): Role | null {
 export function useLocationAccess(): (locationId: string | null | undefined) => boolean {
   const { profile, myLocations } = useAuth();
   const all = profile?.role === 'owner' || !!profile?.all_locations;
-  return (id) => !!id && (all || myLocations.includes(id));
+  return useCallback((id) => !!id && (all || myLocations.includes(id)), [all, myLocations]);
 }
 
 /** Like useLocationAccess, but locations locked by the plan take no stock moves. */
 export function useMoveAccess(): (locationId: string | null | undefined) => boolean {
   const canUse = useLocationAccess();
   const { plan } = useAuth();
-  return (id) => canUse(id) && !plan.locked_locations.includes(id ?? '');
+  return useCallback((id) => canUse(id) && !plan.locked_locations.includes(id ?? ''), [canUse, plan.locked_locations]);
 }

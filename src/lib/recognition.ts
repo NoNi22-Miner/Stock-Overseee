@@ -82,8 +82,9 @@ export function useRecognition() {
 
   /** After someone picks an item for a text, remember it (on this phone at once). */
   const learn = useCallback((text: string, productId: string) => {
+    if (/[\r\n]/.test(text)) return;
     const key = spellingKey(text);
-    if (key.length < 2 || key.length > 200) return;
+    if (key.length < 2 || key.length > 95) return;
     setLocal((l) => [...l.filter(([k]) => k !== key), [key, productId]]);
     learnSpelling(key, productId).catch(() => {});
   }, []);

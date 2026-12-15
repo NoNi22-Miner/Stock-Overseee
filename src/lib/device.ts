@@ -103,6 +103,12 @@ export async function releaseMemberDevice(userId: string) {
   if (error) throw new Error(error.message);
 }
 
+/** Team Leader: clear a member's (or owner's) OverCam companion device slot. */
+export async function releaseCameraDevice(userId: string) {
+  const { error } = await supabase.rpc('release_camera_device', { p_user_id: userId });
+  if (error) throw new Error(error.message);
+}
+
 export async function revokeDevice(id: string) {
   const { error } = await supabase.rpc('revoke_device', { p_id: id });
   if (error) throw new Error(error.message);
@@ -112,6 +118,7 @@ export type MemberDevice = {
   id: string;
   user_id: string;
   device_key: string;
+  app_kind?: 'stock_oversee' | 'overcam' | null;
   model: string | null;
   os_name: string | null;
   os_version: string | null;
@@ -126,6 +133,7 @@ export type MemberDevice = {
     role: string | null;
     user_code: string | null;
     bound_device_key: string | null;
+    bound_camera_device_key: string | null;
   } | null;
 };
 
@@ -133,7 +141,7 @@ export async function listDevices(): Promise<MemberDevice[]> {
   const { data, error } = await supabase
     .from('member_devices')
     .select(
-      'id, user_id, device_key, model, os_name, os_version, app_version, ip, place, signed_in_at, last_seen_at, revoked_at, profiles(display_name, role, user_code, bound_device_key)',
+      'id, user_id, device_key, app_kind, model, os_name, os_version, app_version, ip, place, signed_in_at, last_seen_at, revoked_at, profiles(display_name, role, user_code, bound_device_key, bound_camera_device_key)',
     )
     .order('last_seen_at', { ascending: false });
   if (error) throw new Error(error.message);

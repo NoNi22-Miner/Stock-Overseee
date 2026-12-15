@@ -54,7 +54,8 @@ export default function InboxScreen() {
       setRows((list) => list.map((x) => (x.id === n.id ? { ...x, read_at: new Date().toISOString() } : x)));
       markNotificationsRead([n.id]).then(refresh, () => {});
     }
-    if (n.data.transfer_id) router.push(`/transfer/${n.data.transfer_id}`);
+    if (n.data.shortage_id) router.push('/shortages');
+    else if (n.data.transfer_id) router.push(`/transfer/${n.data.transfer_id}`);
     else if (n.data.product_id) router.push(`/product/${n.data.product_id}`);
   }
 
