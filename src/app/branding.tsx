@@ -1,6 +1,7 @@
 import * as DocumentPicker from 'expo-document-picker';
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, Image, Pressable, ScrollView, Switch, TextInput, View } from 'react-native';
+import { Alert, Image, Pressable, Switch, TextInput, View } from 'react-native';
+import { KeyboardScrollView } from '../components/KeyboardView';
 import { Button, Card, Chip, Field, styles, Text } from '../components/ui';
 import { getTeamBrand, saveTeamBrand } from '../lib/api';
 import { useRole } from '../lib/auth';
@@ -46,9 +47,9 @@ const MODES: { key: Mode; label: string }[] = [
   { key: 'dark', label: 'Dark' },
 ];
 const NAVS: { key: NavPosition; label: string }[] = [
+  { key: 'bottom', label: 'Bottom bar (recommended)' },
   { key: 'left', label: 'Side panel left' },
   { key: 'right', label: 'Side panel right' },
-  { key: 'bottom', label: 'Tabs at the bottom' },
 ];
 const DENSITIES: { key: Density; label: string }[] = [
   { key: 'compact', label: 'Compact' },
@@ -135,7 +136,7 @@ export default function BrandingScreen() {
         color: draft.color ?? null,
         colorFrom: draft.colorFrom ?? (draft.logo ? 'logo' : 'manual'),
         mode: draft.mode ?? 'light',
-        nav: draft.nav ?? 'left',
+        nav: draft.nav ?? 'bottom',
         density: draft.density ?? 'normal',
         home,
       };
@@ -175,8 +176,8 @@ export default function BrandingScreen() {
   const hexOk = !!parseHex(hex);
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={[styles.pad, { paddingBottom: 40 }]}>
-      <Preview palette={preview} name={name} logo={draft.logo ?? null} nav={draft.nav ?? 'left'} />
+    <KeyboardScrollView style={styles.screen} contentContainerStyle={[styles.pad, { paddingBottom: 40 }]}>
+      <Preview palette={preview} name={name} logo={draft.logo ?? null} nav={draft.nav ?? 'bottom'} />
 
       <Text style={styles.title}>Company</Text>
       <Card style={{ gap: 10 }}>
@@ -295,7 +296,7 @@ export default function BrandingScreen() {
             <Chip
               key={m.key}
               label={m.label}
-              active={(draft.nav ?? 'left') === m.key}
+              active={(draft.nav ?? 'bottom') === m.key}
               onPress={() => set({ nav: m.key })}
             />
           ))}
@@ -354,7 +355,7 @@ export default function BrandingScreen() {
 
       <Button title="Save for the whole team" onPress={save} loading={busy === 'save'} disabled={!!busy || !teamId} />
       <Button title="Back to the standard look" variant="outline" color={colors.muted} onPress={reset} />
-    </ScrollView>
+    </KeyboardScrollView>
   );
 }
 

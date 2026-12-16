@@ -224,6 +224,9 @@ export async function recordAdjustment(input: {
   note?: string;
   /** Count the version of the item with this grade (made if it does not exist yet). */
   grade?: { id: string | null };
+  docType?: string | null;
+  docNumber?: string | null;
+  docAt?: string | null;
 }) {
   if (input.grade) {
     const { error } = await supabase.rpc('record_graded_adjustment', {
@@ -232,6 +235,9 @@ export async function recordAdjustment(input: {
       p_location_id: input.locationId,
       p_new_qty: input.newQty,
       p_note: input.note ?? null,
+      p_doc_type: input.docType ?? null,
+      p_doc_number: input.docNumber ?? null,
+      p_doc_at: input.docAt ?? null,
     });
     if (error) throw new Error(error.message);
     return;
@@ -241,30 +247,60 @@ export async function recordAdjustment(input: {
     p_location_id: input.locationId,
     p_new_qty: input.newQty,
     p_note: input.note ?? null,
+    p_doc_type: input.docType ?? null,
+    p_doc_number: input.docNumber ?? null,
+    p_doc_at: input.docAt ?? null,
   });
   if (error) throw new Error(error.message);
+}
+
+function normalizeMovementRow(m: MovementRow): MovementRow {
+  return {
+    ...m,
+    qty: Number(m.qty),
+    qty_before: m.qty_before == null ? null : Number(m.qty_before),
+    qty_after: m.qty_after == null ? null : Number(m.qty_after),
+  };
 }
 
 export async function listHistory(opts: {
   locationId?: string | null;
   kind?: MovementKind | null;
   productId?: string | null;
+  docType?: string | null;
+  fromIso?: string | null;
+  toIso?: string | null;
   limit?: number;
 }): Promise<MovementRow[]> {
-  let q = supabase
-    .from('movement_history')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .limit(opts.limit ?? 200);
+  let q = supabase.from('movement_history').select('*');
   if (opts.locationId) q = q.or(`from_location_id.eq.${opts.locationId},to_location_id.eq.${opts.locationId}`);
   if (opts.kind) q = q.eq('kind', opts.kind);
   if (opts.productId) q = q.eq('product_id', opts.productId);
-  return check(await q).map((m: MovementRow) => ({
-    ...m,
-    qty: Number(m.qty),
-    qty_before: m.qty_before == null ? null : Number(m.qty_before),
-    qty_after: m.qty_after == null ? null : Number(m.qty_after),
-  }));
+  if (opts.docType) q = q.eq('doc_type', opts.docType);
+  if (opts.fromIso) q = q.gte('created_at', opts.fromIso);
+  if (opts.toIso) q = q.lte('created_at', opts.toIso);
+  q = q.order('created_at', { ascending: false }).limit(opts.limit ?? 200);
+  return (check(await q) as MovementRow[]).map(normalizeMovementRow);
+}
+
+/** Paged movement history extract for CSO reports. */
+export async function listAllHistory(opts: {
+  locationId?: string | null;
+  kind?: MovementKind | null;
+  docType?: string | null;
+  fromIso?: string | null;
+  toIso?: string | null;
+} = {}): Promise<MovementRow[]> {
+  const rows = await allRows<MovementRow>((from, to) => {
+    let q = supabase.from('movement_history').select('*');
+    if (opts.locationId) q = q.or(`from_location_id.eq.${opts.locationId},to_location_id.eq.${opts.locationId}`);
+    if (opts.kind) q = q.eq('kind', opts.kind);
+    if (opts.docType) q = q.eq('doc_type', opts.docType);
+    if (opts.fromIso) q = q.gte('created_at', opts.fromIso);
+    if (opts.toIso) q = q.lte('created_at', opts.toIso);
+    return q.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to);
+  });
+  return rows.map(normalizeMovementRow);
 }
 
 // Team & accounts -------------------------------------------------------------
@@ -359,7 +395,16 @@ export async function createTeam(teamName: string, displayName: string): Promise
 }
 
 export async function getMyTeam(): Promise<Team | null> {
-  return check(await supabase.from('teams').select('id, name, default_grade_id, recognition_config').maybeSingle());
+  return check(
+    await supabase.from('teams').select('id, name, default_grade_id, recognition_config, doc_types').maybeSingle(),
+  );
+}
+
+/** Team Leader or Oversee: customize document initials (e.g. DO, TGO, OTC). */
+export async function saveDocTypes(types: string[]): Promise<string[]> {
+  const { data, error } = await supabase.rpc('set_team_doc_types', { p_types: types });
+  if (error) throw new Error(error.message);
+  return (data ?? []) as string[];
 }
 
 /** Team Leader or Oversee: save scanner & recognition rules across the team. */
@@ -565,6 +610,17 @@ export async function listTransfers(opts: { status?: Transfer['status'][]; limit
   return (check(await q) as Transfer[]).map(normalizeTransfer);
 }
 
+/** Paged transfer list for CSO reports. */
+export async function listAllTransfers(opts: { fromIso?: string | null; toIso?: string | null } = {}): Promise<Transfer[]> {
+  const rows = await allRows<Transfer>((from, to) => {
+    let q = supabase.from('transfer_list').select('*');
+    if (opts.fromIso) q = q.gte('sent_at', opts.fromIso);
+    if (opts.toIso) q = q.lte('sent_at', opts.toIso);
+    return q.order('sent_at', { ascending: false }).order('id', { ascending: false }).range(from, to);
+  });
+  return rows.map(normalizeTransfer);
+}
+
 export async function getTransfer(id: string): Promise<Transfer> {
   return normalizeTransfer(check(await supabase.from('transfer_list').select('*').eq('id', id).single()));
 }
@@ -654,6 +710,18 @@ export async function listStockShortages(opts: { status?: ShortageStatus[]; limi
     .limit(opts.limit ?? 200);
   if (opts.status?.length) q = q.in('status', opts.status);
   return (check(await q) as StockShortageRow[]).map(normalizeShortage);
+}
+
+/** Paged Consolidation shortage log for CSO reports. */
+export async function listAllShortages(opts: { status?: ShortageStatus[]; fromIso?: string | null; toIso?: string | null } = {}): Promise<StockShortageRow[]> {
+  const rows = await allRows<StockShortageRow>((from, to) => {
+    let q = supabase.from('stock_shortages_list').select('*');
+    if (opts.status?.length) q = q.in('status', opts.status);
+    if (opts.fromIso) q = q.gte('created_at', opts.fromIso);
+    if (opts.toIso) q = q.lte('created_at', opts.toIso);
+    return q.order('created_at', { ascending: false }).order('id', { ascending: false }).range(from, to);
+  });
+  return rows.map(normalizeShortage);
 }
 
 export async function openShortageCount(): Promise<number> {

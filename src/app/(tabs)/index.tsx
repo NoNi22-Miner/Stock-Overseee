@@ -243,6 +243,13 @@ export default function HomeScreen() {
 
       {error && <Text style={{ color: colors.out }}>{error}</Text>}
 
+      <View style={styles.chipRow}>
+        <Chip label="Quick Scan" active={false} color={colors.primary} onPress={() => router.push('/(tabs)/scan')} />
+        <Chip label="Extract CSO" active={false} color={colors.primary} onPress={() => router.push('/export')} />
+        <Chip label="Import / Opname" active={false} onPress={() => router.push('/import')} />
+        <Chip label="Consolidation" active={false} color={colors.warn} onPress={() => router.push('/shortages')} />
+      </View>
+
       {stats && stats.categories.length > 0 && (
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
           <Chip label="All categories" active={category === null} onPress={() => setCategory(null)} />

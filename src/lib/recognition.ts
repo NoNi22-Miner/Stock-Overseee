@@ -10,7 +10,19 @@ import {
   spellingKey,
   type Dictionary,
 } from './recognize';
-import type { Category, RecognitionConfig, Term } from './types';
+import { DEFAULT_DOC_TYPES, type Category, type RecognitionConfig, type Term } from './types';
+
+export function normalizeDocTypes(raw?: string[] | null): string[] {
+  const cleaned: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw ?? []) {
+    const clean = item.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12);
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    cleaned.push(clean);
+  }
+  return cleaned.length > 0 ? cleaned : [...DEFAULT_DOC_TYPES];
+}
 
 export type RecognitionData = {
   categories: Category[];
@@ -19,6 +31,7 @@ export type RecognitionData = {
   /** teams.default_grade_id. Null means the grade named B. */
   defaultGradeId: string | null;
   config?: RecognitionConfig;
+  docTypes?: string[];
 };
 
 const EMPTY: RecognitionData = {
@@ -27,6 +40,7 @@ const EMPTY: RecognitionData = {
   spellings: [],
   defaultGradeId: null,
   config: DEFAULT_RECOGNITION_CONFIG,
+  docTypes: [...DEFAULT_DOC_TYPES],
 };
 
 function withGradeFields(r: RecognitionData): RecognitionData {
@@ -36,6 +50,7 @@ function withGradeFields(r: RecognitionData): RecognitionData {
     spellings: r.spellings ?? [],
     defaultGradeId: r.defaultGradeId ?? null,
     config: normalizeRecognitionConfig(r.config),
+    docTypes: normalizeDocTypes(r.docTypes),
   };
 }
 
@@ -52,6 +67,7 @@ async function fetchRecognition(): Promise<RecognitionData> {
     spellings: spellings.map((s) => [s.spelling, s.product_id]),
     defaultGradeId: team?.default_grade_id ?? null,
     config: normalizeRecognitionConfig(team?.recognition_config),
+    docTypes: normalizeDocTypes(team?.doc_types),
   };
 }
 
@@ -93,6 +109,7 @@ export function useRecognition() {
   }, []);
 
   const config: RecognitionConfig = useMemo(() => normalizeRecognitionConfig(data.config), [data.config]);
+  const docTypes: string[] = useMemo(() => normalizeDocTypes(data.docTypes), [data.docTypes]);
   const dict: Dictionary = useMemo(() => buildDictionary(data.categories, data.terms), [data]);
   const learned = useMemo(() => new Map([...data.spellings, ...local]), [data.spellings, local]);
 
@@ -105,5 +122,5 @@ export function useRecognition() {
     learnSpelling(key, productId).catch(() => {});
   }, []);
 
-  return { data, config, dict, learned, learn, reload, fromCache, error };
+  return { data, config, docTypes, dict, learned, learn, reload, fromCache, error };
 }

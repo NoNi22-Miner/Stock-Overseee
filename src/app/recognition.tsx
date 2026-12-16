@@ -2,8 +2,18 @@ import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import { Alert, FlatList, Pressable, ScrollView, Switch, TextInput, View } from 'react-native';
 import { DefaultGradePicker } from '../components/DefaultGradePicker';
+import { KeyboardView } from '../components/KeyboardView';
 import { Button, Card, Chip, Field, styles, Text } from '../components/ui';
-import { deleteCategory, deleteTerm, listProducts, saveCategory, saveRecognitionConfig, saveTerm, setDefaultGrade } from '../lib/api';
+import {
+  deleteCategory,
+  deleteTerm,
+  listProducts,
+  saveCategory,
+  saveDocTypes,
+  saveRecognitionConfig,
+  saveTerm,
+  setDefaultGrade,
+} from '../lib/api';
 import { useRole } from '../lib/auth';
 import { cached } from '../lib/offline';
 import { useRecognition } from '../lib/recognition';
@@ -68,7 +78,7 @@ const emptyDraft = (unit = 'Pcs'): Draft => ({
 /** Team Leader / Oversee: the lists & scanner rules items use. Everyone else can look. */
 export default function RecognitionScreen() {
   const manage = can.manageProducts(useRole());
-  const { data, config, reload, error } = useRecognition();
+  const { data, config, docTypes, reload, error } = useRecognition();
   const [products, setProducts] = useState<Product[]>([]);
   const [tab, setTab] = useState<Tab>('category');
   const [search, setSearch] = useState('');
@@ -79,9 +89,23 @@ export default function RecognitionScreen() {
   const [ruleDraft, setRuleDraft] = useState<RecognitionConfig | null>(null);
   const [ignoreText, setIgnoreText] = useState<string | null>(null);
   const [rulesBusy, setRulesBusy] = useState(false);
+  const [docTypesText, setDocTypesText] = useState<string | null>(null);
+  const [docBusy, setDocBusy] = useState(false);
 
   const activeRule = ruleDraft ?? config;
   const activeIgnoreText = ignoreText ?? config.ignore_words.join(', ');
+  const activeDocTypesText = docTypesText ?? docTypes.join(', ');
+  const parsedDocTypes = useMemo(() => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const part of activeDocTypesText.split(',')) {
+      const code = part.trim().toUpperCase().replace(/[^A-Z0-9_-]/g, '').slice(0, 12);
+      if (!code || seen.has(code)) continue;
+      seen.add(code);
+      out.push(code);
+    }
+    return out.slice(0, 12);
+  }, [activeDocTypesText]);
 
   useFocusEffect(
     useCallback(() => {
@@ -325,15 +349,72 @@ export default function RecognitionScreen() {
     }
   }
 
+  async function saveDocTypesList() {
+    if (!parsedDocTypes.length) {
+      Alert.alert('Add at least one document type', 'Example: DO, TGO, OTC');
+      return;
+    }
+    setDocBusy(true);
+    try {
+      await saveDocTypes(parsedDocTypes);
+      setDocTypesText(null);
+      await reload();
+      Alert.alert('Saved', `Document types updated: ${parsedDocTypes.join(', ')}`);
+    } catch (e) {
+      Alert.alert('Could not save document types', (e as Error).message);
+    } finally {
+      setDocBusy(false);
+    }
+  }
+
   return (
+    <KeyboardView style={styles.screen}>
     <FlatList
-      style={styles.screen}
+      style={{ flex: 1 }}
       contentContainerStyle={[styles.pad, { paddingBottom: 40 }]}
       keyboardShouldPersistTaps="handled"
       data={draft ? [] : entries}
       keyExtractor={(e) => e.id}
       ListHeaderComponent={
         <View style={{ gap: 12 }}>
+          <Card style={{ gap: 10 }}>
+            <View style={[styles.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={styles.title}>Document Types (DO / TGO / OTC)</Text>
+                <Text style={styles.muted}>Shown on Scan & History so staff tag every movement to its paperwork.</Text>
+              </View>
+            </View>
+            <View style={styles.chipRow}>
+              {parsedDocTypes.map((dt) => (
+                <Chip key={dt} label={dt} active color={colors.primary} onPress={() => {}} />
+              ))}
+            </View>
+            <Field
+              label="Document initials (comma separated)"
+              value={activeDocTypesText}
+              onChangeText={(t) => manage && setDocTypesText(t.toUpperCase())}
+              editable={manage}
+              autoCapitalize="characters"
+              placeholder="DO, TGO, OTC"
+            />
+            {manage && docTypesText !== null && (
+              <View style={styles.row}>
+                <Button
+                  title="Save doc types"
+                  style={{ flex: 1 }}
+                  loading={docBusy}
+                  onPress={saveDocTypesList}
+                />
+                <Button
+                  title="Reset"
+                  variant="outline"
+                  color={colors.muted}
+                  onPress={() => setDocTypesText(null)}
+                />
+              </View>
+            )}
+          </Card>
+
           <Card style={{ gap: 10 }}>
             <Pressable
               onPress={() => setShowRules((v) => !v)}
@@ -501,6 +582,7 @@ export default function RecognitionScreen() {
         );
       }}
     />
+    </KeyboardView>
   );
 }
 

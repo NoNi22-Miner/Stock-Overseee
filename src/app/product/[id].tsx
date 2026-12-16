@@ -1,8 +1,9 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, KeyboardAvoidingView, Platform, Pressable, ScrollView, Switch, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Pressable, Switch, TextInput, View } from 'react-native';
 import { BarcodeScanner } from '../../components/BarcodeScanner';
 import { HistoryItem } from '../../components/HistoryList';
+import { KeyboardScrollView } from '../../components/KeyboardView';
 import { PartChips, type ChipOption } from '../../components/PartChips';
 import { Button, Card, Chip, Field, styles, Text } from '../../components/ui';
 import { formatQty, getProduct, listHistory, listProducts, saveProduct, stockForProducts } from '../../lib/api';
@@ -344,12 +345,7 @@ export default function ProductScreen() {
     : Array.from({ length: Math.min(5, Math.max(1, sizeBoxes.length + 1)) }, () => null);
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={[styles.pad, { paddingBottom: 48 }]}
-      keyboardShouldPersistTaps="handled"
-    >
+    <KeyboardScrollView style={styles.screen} contentContainerStyle={[styles.pad, { paddingBottom: 48 }]}>
       <Stack.Screen options={{ title: isNew ? 'New item' : 'Item' }} />
 
       {!isNew && (
@@ -670,8 +666,7 @@ export default function ProductScreen() {
           setBarcode(c);
         }}
       />
-    </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardScrollView>
   );
 }
 

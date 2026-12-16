@@ -65,7 +65,8 @@ function RootStack() {
           <Stack.Screen name="product/[id]" options={{ title: 'Item' }} />
           <Stack.Screen name="user/[id]" options={{ title: 'Account' }} />
           <Stack.Screen name="recognition" options={{ title: 'Recognition Table' }} />
-          <Stack.Screen name="import" options={{ title: 'Import items' }} />
+          <Stack.Screen name="import" options={{ title: 'Import & Stock Opname' }} />
+          <Stack.Screen name="export" options={{ title: 'Import & Export (CSO)' }} />
           <Stack.Screen name="transfer/[id]" options={{ title: 'Transfer' }} />
           <Stack.Screen name="queue" options={{ title: 'Waiting to sync' }} />
           <Stack.Screen name="shortages" options={{ title: 'Consolidation' }} />
