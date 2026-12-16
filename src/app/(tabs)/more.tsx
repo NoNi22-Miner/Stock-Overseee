@@ -1,7 +1,8 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, ScrollView, Switch, View } from 'react-native';
+import { Alert, Switch, View } from 'react-native';
 import { DefaultGradePicker } from '../../components/DefaultGradePicker';
+import { KeyboardScrollView } from '../../components/KeyboardView';
 import { PlanCard } from '../../components/PlanCard';
 import { Button, Card, Chip, Field, styles, Text } from '../../components/ui';
 import {
@@ -119,7 +120,7 @@ export default function MoreScreen() {
   const validCode = /^[A-Z0-9_-]{1,12}$/.test(code.trim().toUpperCase());
 
   return (
-    <ScrollView style={styles.screen} contentContainerStyle={styles.pad} keyboardShouldPersistTaps="handled">
+    <KeyboardScrollView style={styles.screen} contentContainerStyle={styles.pad}>
       <Text style={styles.title}>Plan</Text>
       <PlanCard />
 
@@ -147,6 +148,16 @@ export default function MoreScreen() {
             onPress={() => router.push('/branding')}
           />
         )}
+        <Button
+          title="Import & Export Data (CSO)"
+          variant="outline"
+          onPress={() => router.push('/export')}
+        />
+        <Button
+          title="Recognition & Document Types"
+          variant="outline"
+          onPress={() => router.push('/recognition')}
+        />
         <DefaultGradePicker
           terms={recognition.data.terms}
           configuredId={recognition.data.defaultGradeId}
@@ -302,6 +313,6 @@ export default function MoreScreen() {
           )}
         </Card>
       )}
-    </ScrollView>
+    </KeyboardScrollView>
   );
 }

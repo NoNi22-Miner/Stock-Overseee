@@ -1,5 +1,6 @@
 import { useState } from 'react';
-import { Alert, KeyboardAvoidingView, Platform, ScrollView, TextInput, View } from 'react-native';
+import { Alert, TextInput, View } from 'react-native';
+import { KeyboardScrollView } from '../components/KeyboardView';
 import { Button, Card, Empty, styles, Text } from '../components/ui';
 import { formatQty } from '../lib/api';
 import { discardScan, retryScan, syncQueue, useOnline, useQueue, type QueuedScan } from '../lib/offline';
@@ -20,12 +21,7 @@ export default function QueueScreen() {
   }
 
   return (
-    <KeyboardAvoidingView style={{ flex: 1 }} behavior={Platform.OS === 'ios' ? 'padding' : undefined}>
-    <ScrollView
-      style={styles.screen}
-      contentContainerStyle={[styles.pad, { paddingBottom: 48 }]}
-      keyboardShouldPersistTaps="handled"
-    >
+    <KeyboardScrollView style={styles.screen} contentContainerStyle={[styles.pad, { paddingBottom: 48 }]}>
       <Text style={styles.muted}>
         {online
           ? 'Online. Waiting scans are sent automatically.'
@@ -38,8 +34,7 @@ export default function QueueScreen() {
       {queue.map((q) => (
         <QueueItem key={q.client_id} q={q} />
       ))}
-    </ScrollView>
-    </KeyboardAvoidingView>
+    </KeyboardScrollView>
   );
 }
 

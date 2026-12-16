@@ -247,7 +247,7 @@ export const colors: Palette = paletteFor({});
 export const chart = chartFor(colors);
 export const kindColor = { IN: colors.in, OUT: colors.out, TRANSFER: colors.transfer, ADJUST: colors.adjust };
 export const layout = {
-  nav: 'left' as NavPosition,
+  nav: 'bottom' as NavPosition,
   density: 'normal' as Density,
   space: SPACING.normal,
   home: defaultHome(),
@@ -285,7 +285,7 @@ export function applyTheme(theme: TeamTheme) {
   Object.assign(kindColor, { IN: colors.in, OUT: colors.out, TRANSFER: colors.transfer, ADJUST: colors.adjust });
   const density: Density = theme.density && SPACING[theme.density] ? theme.density : 'normal';
   Object.assign(layout, {
-    nav: theme.nav === 'right' || theme.nav === 'bottom' ? theme.nav : 'left',
+    nav: theme.nav === 'left' || theme.nav === 'right' ? theme.nav : 'bottom',
     density,
     space: SPACING[density],
     home: homeSections(theme.home),

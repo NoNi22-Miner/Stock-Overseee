@@ -1,6 +1,7 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, ScrollView, TextInput, View } from 'react-native';
+import { KeyboardView } from '../../components/KeyboardView';
 import { Button, Chip, Empty, styles, Text } from '../../components/ui';
 import { formatQty, listCategories, listMyStock, listProducts } from '../../lib/api';
 import { useRole } from '../../lib/auth';
@@ -71,19 +72,20 @@ export default function ProductsScreen() {
   const hiddenZero = hideZeros ? matched.filter(isZero).length : 0;
 
   return (
-    <View style={styles.screen}>
+    <KeyboardView style={styles.screen}>
       <View style={[styles.pad, { paddingBottom: 4 }]}>
-        {manage && (
-          <View style={[styles.row, { flexWrap: 'wrap' }]}>
+        <View style={[styles.row, { flexWrap: 'wrap' }]}>
+          {manage && (
             <Button
               title="+ Add item"
               style={{ flexGrow: 1 }}
               onPress={() => router.push({ pathname: '/product/[id]', params: { id: 'new' } })}
             />
-            <Button title="Import Excel" variant="outline" onPress={() => router.push('/import')} />
-          </View>
-        )}
-        <Button title="Recognition Table" variant="outline" onPress={() => router.push('/recognition')} />
+          )}
+          {manage && <Button title="Import" variant="outline" onPress={() => router.push('/import')} />}
+          <Button title="Export CSO" variant="outline" onPress={() => router.push('/export')} />
+          <Button title="Rules" variant="outline" onPress={() => router.push('/recognition')} />
+        </View>
         <TextInput
           style={styles.input}
           placeholder="Search name or code"
@@ -144,6 +146,6 @@ export default function ProductsScreen() {
           </Pressable>
         )}
       />
-    </View>
+    </KeyboardView>
   );
 }

@@ -110,6 +110,9 @@ export type QueuedScan = {
   /** Use the version of the item with this grade (made if it does not exist yet). */
   pick_grade?: boolean;
   grade_id?: string | null;
+  doc_type?: string | null;
+  doc_number?: string | null;
+  doc_at?: string | null;
   scanned_at: string;
   status: 'pending' | 'failed';
   error?: string;
@@ -176,6 +179,9 @@ async function send(s: QueuedScan) {
       p_from: s.from_id,
       p_to: s.to_id,
       p_note: s.note || null,
+      p_doc_type: s.doc_type ?? null,
+      p_doc_number: s.doc_number ?? null,
+      p_doc_at: s.doc_at ?? s.scanned_at,
     });
     if (error) throw new Error(error.message);
     return;
@@ -189,6 +195,9 @@ async function send(s: QueuedScan) {
     p_from: s.from_id,
     p_to: s.to_id,
     p_note: s.note || null,
+    p_doc_type: s.doc_type ?? null,
+    p_doc_number: s.doc_number ?? null,
+    p_doc_at: s.doc_at ?? s.scanned_at,
   });
   if (error) throw new Error(error.message);
 }
@@ -197,11 +206,13 @@ async function send(s: QueuedScan) {
  * Record an In / Out / Transfer. Online it is sent at once; offline (or if the connection drops)
  * it is queued. Returns whether it was queued.
  */
-export async function submitScan(scan: Omit<QueuedScan, 'client_id' | 'scanned_at' | 'status'>) {
+export async function submitScan(
+  scan: Omit<QueuedScan, 'client_id' | 'scanned_at' | 'status'> & { scanned_at?: string },
+) {
   const item: QueuedScan = {
     ...scan,
     client_id: newClientId(),
-    scanned_at: new Date().toISOString(),
+    scanned_at: scan.scanned_at ?? new Date().toISOString(),
     status: 'pending',
   };
   if (online) {

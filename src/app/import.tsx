@@ -4,6 +4,7 @@ import { router } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { useEffect, useMemo, useState } from 'react';
 import { Alert, FlatList, Platform, Switch, View } from 'react-native';
+import { KeyboardView } from '../components/KeyboardView';
 import { LocationPicker } from '../components/LocationPicker';
 import { Button, Card, Chip, Field, styles, Text } from '../components/ui';
 import {
@@ -298,14 +299,25 @@ export default function ImportScreen() {
   const missingTermsBlocked = mode === 'new' && (importCheck?.newEntries.length ?? 0) > 0 && !allowNewTerms;
 
   return (
+    <KeyboardView style={styles.screen}>
     <FlatList
-      style={styles.screen}
+      style={{ flex: 1 }}
       contentContainerStyle={[styles.pad, { paddingBottom: 40 }]}
+      keyboardShouldPersistTaps="handled"
       data={(mode === 'new' ? shownNewRows : shownAdjRows) as any[]}
       keyExtractor={(r) => String(r.row)}
       initialNumToRender={30}
       ListHeaderComponent={
         <View style={{ gap: 12 }}>
+          <View style={styles.row}>
+            <Chip label="Import Data" active color={colors.primary} onPress={() => {}} />
+            <Chip
+              label="Export / Extract CSO →"
+              active={false}
+              color={colors.primary}
+              onPress={() => router.replace('/export')}
+            />
+          </View>
           <View style={styles.chipRow}>
             <Chip
               label="Add New Items"
@@ -519,5 +531,6 @@ export default function ImportScreen() {
         );
       }}
     />
+    </KeyboardView>
   );
 }

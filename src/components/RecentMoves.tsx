@@ -4,7 +4,7 @@ import type { QueuedScan } from '../lib/offline';
 import { colors, fs, kindColor, themed } from '../lib/theme';
 import { timeAgo } from '../lib/time';
 import type { MovementRow } from '../lib/types';
-import { describeMove } from './HistoryList';
+import { describeMove, formatDocLabel } from './HistoryList';
 import { Chip, styles, Text } from './ui';
 
 export type RecentFilter = 'all' | 'mine';
@@ -59,20 +59,26 @@ export function RecentMoves({
       </View>
       {offline && <Text style={styles.muted}>Offline: showing the moves saved on this phone.</Text>}
 
-      {queued.map((q) => (
-        <View key={q.client_id} style={[styles.card, rowStyle, { borderLeftColor: colors.muted, opacity: 0.8 }]}>
-          <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-            <Text style={{ color: kindColor[q.kind], fontWeight: '800', fontSize: fs(12) }}>{queuedLabel(q)}</Text>
-            <Text style={styles.title}>{q.product_name}</Text>
-            <Text style={styles.muted}>
-              {q.status === 'failed' ? `Not synced: ${q.error}` : 'Waiting to sync'} · {timeAgo(q.scanned_at)}
+      {queued.map((q) => {
+        const doc = formatDocLabel({ doc_type: q.doc_type, doc_number: q.doc_number });
+        return (
+          <View key={q.client_id} style={[styles.card, rowStyle, { borderLeftColor: colors.muted, opacity: 0.85 }]}>
+            <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
+              <Text style={{ color: kindColor[q.kind], fontWeight: '800', fontSize: fs(12) }}>
+                {queuedLabel(q)}
+                {doc ? ` · ${doc}` : ''}
+              </Text>
+              <Text style={styles.title}>{q.product_name}</Text>
+              <Text style={styles.muted}>
+                {q.status === 'failed' ? `Not synced: ${q.error}` : 'Waiting to sync'} · {timeAgo(q.doc_at ?? q.scanned_at)}
+              </Text>
+            </View>
+            <Text style={qtyStyle}>
+              {formatQty(q.qty)} <Text style={styles.muted}>{q.unit}</Text>
             </Text>
           </View>
-          <Text style={qtyStyle}>
-            {formatQty(q.qty)} <Text style={styles.muted}>{q.unit}</Text>
-          </Text>
-        </View>
-      ))}
+        );
+      })}
 
       {rows.length === 0 && queued.length === 0 && (
         <Text style={[styles.muted, { paddingVertical: 12 }]}>
@@ -82,6 +88,7 @@ export function RecentMoves({
 
       {rows.map((m) => {
         const repeatable = isRepeatable(m);
+        const doc = formatDocLabel(m);
         return (
           <Pressable
             key={m.id}
@@ -96,10 +103,13 @@ export function RecentMoves({
             ]}
           >
             <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
-              <Text style={{ color: kindColor[m.kind], fontWeight: '800', fontSize: fs(12) }}>{describeMove(m)}</Text>
+              <Text style={{ color: kindColor[m.kind], fontWeight: '800', fontSize: fs(12) }}>
+                {describeMove(m)}
+                {doc ? ` · ${doc}` : ''}
+              </Text>
               <Text style={styles.title}>{m.product_name}</Text>
               <Text style={styles.muted}>
-                {timeAgo(m.scanned_at ?? m.created_at)}
+                {timeAgo(m.doc_at ?? m.scanned_at ?? m.created_at)}
                 {m.actor_name ? ` · ${m.actor_name}` : ''}
                 {m.note ? `\nNote: ${m.note}` : ''}
               </Text>

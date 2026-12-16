@@ -67,6 +67,8 @@ export type StockRow = {
   is_low: boolean;
 };
 
+export const DEFAULT_DOC_TYPES = ['DO', 'TGO', 'OTC'] as const;
+
 export type MovementKind = 'IN' | 'OUT' | 'TRANSFER' | 'ADJUST';
 
 export type MovementRow = {
@@ -90,6 +92,9 @@ export type MovementRow = {
   transfer_id: string | null;
   detail: 'receive' | 'return' | 'late' | null;
   scanned_at: string | null;
+  doc_type?: string | null;
+  doc_number?: string | null;
+  doc_at?: string | null;
 };
 
 export type TransferStatus = 'in_transit' | 'short' | 'done';
@@ -217,6 +222,7 @@ export type Team = {
   name: string;
   default_grade_id: string | null;
   recognition_config?: Partial<RecognitionConfig> | null;
+  doc_types?: string[] | null;
 };
 
 
