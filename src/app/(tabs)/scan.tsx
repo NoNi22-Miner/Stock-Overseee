@@ -1481,7 +1481,7 @@ export default function ScanScreen() {
               />
               {Platform.OS === 'web' && (
                 <Text style={{ color: colors.primary, fontWeight: '600' }}>
-                  Web / PC Mode · Does not consume mobile device slot · Saved entries auto-tag "Updated with WEB".
+                  Web / PC Mode · Does not consume mobile device slot · Saved entries auto-tag &quot;Updated with WEB&quot;.
                 </Text>
               )}
 
