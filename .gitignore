@@ -6,7 +6,9 @@ node_modules/
 # Expo
 .expo/
 dist/
+dist-pages/
 web-build/
+*.zip
 expo-env.d.ts
 
 # Native

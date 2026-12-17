@@ -758,3 +758,65 @@ export function checkAdjustments(
   const layout = isTemplate ? 'template' : codeCol >= 0 || qtyCol >= 0 ? 'opname' : 'names';
   return { layout, rows: out, usesDefaultLocation };
 }
+
+const HEADER_NOISE_RE = /^(?:no\.?|item|name|nama(?:\s+barang)?|code|qty|jumlah|stok|stock\s+opname|daftar\s+barang)$/i;
+const COUNT_UNIT_LIST = '(?:PCS|LEMBAR|LBR|BATANG|BTG|ROLL|DUS|KG|UNIT|PACK|SET)';
+const DELIM_QTY_RE = new RegExp(
+  `^(.+?)\\s*(?:=|->|=>|:|\\t|;)\\s*(\\d+(?:[.,]\\d+)?)\\s*${COUNT_UNIT_LIST}?$`,
+  'i',
+);
+const UNIT_QTY_RE = new RegExp(
+  `^(.+?)\\s+(\\d+(?:[.,]\\d+)?)\\s*${COUNT_UNIT_LIST}\\.?$`,
+  'i',
+);
+
+/**
+ * Converts OCR text blocks (or user-edited photo text lines) from a submitted PNG/photo into a
+ * spreadsheet matrix compatible with `checkImport` or `checkAdjustments`.
+ */
+export function parsePhotoLinesToSheet(rawText: string, mode: 'new' | 'adjust'): string[][] {
+  const lines = rawText
+    .split(/\r?\n/)
+    .map((line) =>
+      line
+        .replace(/^[\s•\-*]+/, '')
+        .replace(/^\d{1,3}[.)]\s+/, '')
+        .trim(),
+    )
+    .filter((line) => line.length >= 2 && !HEADER_NOISE_RE.test(line.replace(/\s+/g, ' ')));
+
+  if (mode === 'new') {
+    return lines.map((line) => [line.replace(/\s+/g, ' ')]);
+  }
+
+  const out: string[][] = [['Code', 'Name', 'Qty']];
+  for (const rawLine of lines) {
+    const collapsed = rawLine.replace(/\s+/g, ' ');
+    let namePart = collapsed;
+    let qtyPart = '';
+
+    const delimMatch = DELIM_QTY_RE.exec(collapsed);
+    if (delimMatch) {
+      namePart = delimMatch[1].trim();
+      qtyPart = delimMatch[2].replace(',', '.');
+    } else {
+      const unitMatch = UNIT_QTY_RE.exec(collapsed);
+      if (unitMatch) {
+        namePart = unitMatch[1].trim();
+        qtyPart = unitMatch[2].replace(',', '.');
+      } else {
+        // Separated column with >=2 spaces or tab delimiter before trailing count
+        const spaced = /^(.*\S)(?:\t+|\s{2,})(\d+(?:[.,]\d+)?)$/.exec(rawLine);
+        if (spaced) {
+          namePart = spaced[1].replace(/\s+/g, ' ').trim();
+          qtyPart = spaced[2].replace(',', '.');
+        }
+      }
+    }
+
+    if (namePart) {
+      out.push(['', namePart, qtyPart]);
+    }
+  }
+  return out;
+}

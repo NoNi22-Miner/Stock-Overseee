@@ -1,6 +1,7 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useRef, useState, type ComponentRef } from 'react';
 import {
+  Image,
   LayoutChangeEvent,
   Pressable,
   ScrollView,
@@ -14,6 +15,7 @@ import { KeyboardScrollView } from '../../components/KeyboardView';
 import { LocationPicker } from '../../components/LocationPicker';
 import { isRepeatable, RecentMoves, type RecentFilter } from '../../components/RecentMoves';
 import { Button, Card, Chip, Field, styles, Text } from '../../components/ui';
+import { pickAndReadImageFile, type PickedImageResult } from '../../lib/imageRead';
 import {
   formatQty,
   listHistory,
@@ -111,6 +113,73 @@ export default function ScanScreen() {
   const [nameGrade, setNameGrade] = useState<string | null>(null);
   const [pickFor, setPickFor] = useState<string | null>(null);
   const [unknownText, setUnknownText] = useState<string | null>(null);
+  const [uploadedPhoto, setUploadedPhoto] = useState<{
+    uri: string;
+    name: string;
+    editText: string;
+    ocrAvailable: boolean;
+  } | null>(null);
+  const [photoBusy, setPhotoBusy] = useState(false);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+
+  function handlePickedPhoto(picked: PickedImageResult) {
+    setCamera(false);
+    const combinedLines = picked.barcodes.length
+      ? [...picked.barcodes, ...picked.textBlocks.filter((t) => !picked.barcodes.includes(t))]
+      : picked.textBlocks;
+    setUploadedPhoto({
+      uri: picked.uri,
+      name: picked.name,
+      editText: combinedLines.join('\n'),
+      ocrAvailable: picked.ocrAvailable,
+    });
+    setPhotoError(null);
+    if (picked.barcodes.length > 0) {
+      setReadText(null);
+      setCode(picked.barcodes[0]);
+      findText([picked.barcodes[0]]);
+    } else if (picked.textBlocks.length > 0) {
+      setReadText(picked.textBlocks.join(' / '));
+      setCode('');
+      findText(picked.textBlocks);
+    } else {
+      setReadText(null);
+      setUnknownText(
+        picked.ocrAvailable
+          ? 'No readable barcode or text detected in photo — edit lines below and tap Match Photo Text.'
+          : 'Photo loaded. On web/desktop, type Size + Label or Item Name below and tap Match Photo Text.'
+      );
+    }
+  }
+
+  async function pickPhotoFromStorage() {
+    setPhotoBusy(true);
+    setPhotoError(null);
+    try {
+      const picked = await pickAndReadImageFile({ fastMode: recognition.config.fast_ocr });
+      if (picked) handlePickedPhoto(picked);
+    } catch (e) {
+      setPhotoError((e as Error).message || 'Could not read photo from storage.');
+    } finally {
+      setPhotoBusy(false);
+    }
+  }
+
+  function matchUploadedPhotoText() {
+    if (!uploadedPhoto) return;
+    const lines = uploadedPhoto.editText
+      .split(/[\r\n]+/)
+      .map((l) => l.trim())
+      .filter(Boolean);
+    if (!lines.length) {
+      setPhotoError('Type at least one Size + Label, barcode, or item line to match.');
+      return;
+    }
+    setPhotoError(null);
+    setReadText(lines.join(' / '));
+    setCode(lines.length === 1 ? lines[0] : '');
+    findText(lines);
+  }
 
   // Layer 2: Cart (1 or several items + quantities) --------------------------------------
   const [cart, setCart] = useState<CartLine[]>([]);
@@ -810,6 +879,7 @@ export default function ScanScreen() {
               setCode('');
               findText(blocks);
             }}
+            onPickedPhoto={handlePickedPhoto}
           />
         </View>
       )}
@@ -955,10 +1025,11 @@ export default function ScanScreen() {
               <Card style={{ gap: 10 }}>
                 <Text style={styles.title}>Step 1 · Scan or Search Item(s)</Text>
                 <Text style={styles.muted}>
-                  Scan 1 or several items, or search by Size & Label — they go to your {docType} list below.
+                  Scan 1 or several items, upload a PNG/photo from storage, or search by Size & Label — they go to your{' '}
+                  {docType} list below.
                 </Text>
 
-                <View style={styles.row}>
+                <View style={[styles.row, { flexWrap: 'wrap' }]}>
                   {splitCamera ? (
                     <Button
                       title="Hide camera"
@@ -982,6 +1053,12 @@ export default function ScanScreen() {
                       style={{ flex: 1 }}
                     />
                   )}
+                  <Button
+                    title={photoBusy ? 'Reading...' : 'PNG / Photo'}
+                    variant="outline"
+                    onPress={pickPhotoFromStorage}
+                    loading={photoBusy}
+                  />
                   <Button
                     title={picker ? 'Hide catalog' : 'Browse'}
                     variant="outline"
@@ -1007,6 +1084,66 @@ export default function ScanScreen() {
                   <Button title="Find" onPress={() => findText([code])} disabled={!code.trim()} />
                 </View>
                 <Text style={styles.muted}>{docRuleHint}</Text>
+
+                {photoError && <Text style={[styles.muted, { color: colors.out }]}>{photoError}</Text>}
+
+                {uploadedPhoto && (
+                  <View
+                    style={{
+                      borderWidth: 1,
+                      borderColor: colors.border,
+                      borderRadius: 10,
+                      padding: 10,
+                      gap: 8,
+                      backgroundColor: colors.bg,
+                    }}
+                  >
+                    <View style={[styles.row, { alignItems: 'center', gap: 10 }]}>
+                      <Image
+                        source={{ uri: uploadedPhoto.uri }}
+                        style={{ width: 64, height: 64, borderRadius: 8, backgroundColor: colors.card }}
+                        resizeMode="cover"
+                      />
+                      <View style={{ flex: 1, gap: 2 }}>
+                        <Text style={{ color: colors.text, fontWeight: '700' }} numberOfLines={1}>
+                          Photo: {uploadedPhoto.name}
+                        </Text>
+                        <Text style={styles.muted}>
+                          {uploadedPhoto.ocrAvailable
+                            ? 'Review or edit lines read from the photo (1 item per line).'
+                            : 'Type Size + Label or Item Name from this photo (1 item per line).'}
+                        </Text>
+                      </View>
+                    </View>
+                    <TextInput
+                      style={[styles.input, { minHeight: 74, textAlignVertical: 'top' }]}
+                      multiline
+                      placeholder="15MMX4X8 KP NS"
+                      placeholderTextColor={colors.muted}
+                      value={uploadedPhoto.editText}
+                      onChangeText={(t) =>
+                        setUploadedPhoto((prev) => (prev ? { ...prev, editText: t } : prev))
+                      }
+                      autoCapitalize="characters"
+                    />
+                    <View style={styles.row}>
+                      <Button
+                        title="Match Photo Text"
+                        style={{ flex: 1 }}
+                        color={kindColor[mode]}
+                        onPress={matchUploadedPhotoText}
+                      />
+                      <Button
+                        title="Clear"
+                        variant="outline"
+                        onPress={() => {
+                          setUploadedPhoto(null);
+                          setPhotoError(null);
+                        }}
+                      />
+                    </View>
+                  </View>
+                )}
               </Card>
 
               {/* Ambiguous matches / Size + Label tie picker */}
@@ -1456,6 +1593,7 @@ export default function ScanScreen() {
             setCode('');
             findText(blocks);
           }}
+          onPickedPhoto={handlePickedPhoto}
           initialMode="words"
           fastMode={recognition.config.fast_ocr}
         />

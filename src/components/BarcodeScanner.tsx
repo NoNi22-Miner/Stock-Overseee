@@ -4,6 +4,7 @@ import { extractTextFromImage, isSupported as ocrSupported } from 'expo-text-ext
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, Modal, PanResponder, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
+import { pickAndReadImageFile, type PickedImageResult } from '../lib/imageRead';
 import { colors, fs, themed } from '../lib/theme';
 import { Button, Text } from './ui';
 
@@ -27,12 +28,9 @@ type Rect = { left: number; top: number; width: number; height: number };
 type Corner = 'tl' | 'tr' | 'bl' | 'br';
 
 /**
- * Full-screen camera.
+ * Full-screen camera (plus storage PNG/Photo upload):
  * - Barcode: returns the first barcode it reads.
- * - Words: reads the text inside the frame (on the phone, no internet). The frame is wide enough
- *   for a Delivery Order item table: the No column on the left through the quantity columns on
- *   the right, and up to five numbered lines. Drag the corners to fit the paper. Turn the frame
- *   when the photo is taken sideways.
+ * - Words: reads the text inside the frame (on the phone, no internet).
  */
 export function BarcodeScanner(props: {
   visible: boolean;
@@ -40,6 +38,8 @@ export function BarcodeScanner(props: {
   onScanned: (code: string) => void;
   /** When given, the Words mode is offered. Receives the text blocks read from the photo. */
   onText?: (blocks: string[]) => void;
+  /** Invoked when user picks a PNG/Photo from device storage (especially when Web/image needs manual text review). */
+  onPickedPhoto?: (info: PickedImageResult) => void;
   initialMode?: Mode;
   /** Fill the parent instead of a full-screen modal, so a landscape scan can sit beside the form. */
   embedded?: boolean;
@@ -66,6 +66,7 @@ function ScannerBody({
   onClose,
   onScanned,
   onText,
+  onPickedPhoto,
   initialMode = 'barcode',
   embedded = false,
   fastMode = true,
@@ -73,6 +74,7 @@ function ScannerBody({
   onClose: () => void;
   onScanned: (code: string) => void;
   onText?: (blocks: string[]) => void;
+  onPickedPhoto?: (info: PickedImageResult) => void;
   initialMode?: Mode;
   embedded?: boolean;
   fastMode?: boolean;
@@ -103,6 +105,36 @@ function ScannerBody({
 
   const wordsMode = mode === 'words';
   const box = wordsMode && frame ? frame : frameBox(view.width, view.height, false);
+
+  async function pickStoragePhoto() {
+    if (reading) return;
+    setProblem(null);
+    setReading(true);
+    try {
+      const picked = await pickAndReadImageFile({ fastMode: fast });
+      if (!picked) return;
+      if (picked.barcodes.length > 0 && (!wordsMode || !picked.textBlocks.length)) {
+        onPickedPhoto?.(picked);
+        onScanned(picked.barcodes[0]);
+        return;
+      }
+      if (picked.textBlocks.length > 0 && onText) {
+        onPickedPhoto?.(picked);
+        onText(picked.textBlocks);
+        return;
+      }
+      if (onPickedPhoto) {
+        onPickedPhoto(picked);
+        onClose();
+        return;
+      }
+      setProblem('No barcode or readable words detected in that photo.');
+    } catch (e) {
+      setProblem(`Could not read photo: ${(e as Error).message}`);
+    } finally {
+      setReading(false);
+    }
+  }
 
   async function readWords() {
     if (!camera.current || reading) return;
@@ -161,8 +193,9 @@ function ScannerBody({
     <View style={s.root}>
       {!permission ? null : !permission.granted ? (
         <View style={s.center}>
-          <Text style={s.msg}>Camera access is needed to scan.</Text>
-          <Button title="Allow camera" onPress={requestPermission} />
+          <Text style={s.msg}>Camera access is needed for live scanning, or upload a PNG / Photo from storage.</Text>
+          <Button title="Upload PNG / Photo" onPress={pickStoragePhoto} loading={reading} />
+          <Button title="Allow camera" variant="outline" color="#fff" onPress={requestPermission} />
           <Button title="Cancel" variant="outline" color="#fff" onPress={onClose} />
         </View>
       ) : (
@@ -223,11 +256,11 @@ function ScannerBody({
             <Text style={s.hint}>
               {wordsMode
                 ? view.height > 0 && view.height < 520
-                  ? 'Fit the item table in the frame. Up to 5 lines. Drag the corners.'
-                  : 'Fit the whole item table in the frame: the numbers on the left through the quantities on the right. Up to 5 lines. Drag the corners. Turn the frame if the paper is sideways.'
-                : 'Point the camera at a barcode'}
+                  ? 'Fit the item table in the frame or tap PNG / Photo. Drag corners.'
+                  : 'Fit the item table in the frame, or tap Upload PNG / Photo from storage.'
+                : 'Point camera at a barcode, or tap Upload PNG / Photo'}
             </Text>
-            {wordsMode && !ocrSupported && <Text style={s.problem}>Reading words is not supported on this device.</Text>}
+            {wordsMode && !ocrSupported && <Text style={s.problem}>Live camera OCR needs mobile app — Upload PNG / Photo works to review text.</Text>}
             {problem && <Text style={s.problem}>{problem}</Text>}
           </View>
 
@@ -236,6 +269,9 @@ function ScannerBody({
           >
             <Pressable style={s.barBtn} onPress={() => setTorch((t) => !t)}>
               <Text style={s.barText}>{torch ? 'Light off' : 'Light on'}</Text>
+            </Pressable>
+            <Pressable style={s.barBtn} onPress={pickStoragePhoto} disabled={reading}>
+              <Text style={s.barText}>PNG / Photo</Text>
             </Pressable>
             {wordsMode && (
               <Pressable style={s.barBtn} onPress={() => setFastOverride(!fast)}>

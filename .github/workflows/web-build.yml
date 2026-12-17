@@ -1,0 +1,152 @@
+# Builds the Stock Overseee static Web bundle (SPA), uploads it as a GitHub Actions
+# artifact & pre-release zip (for Vercel / Netlify / local web:serve), and deploys to GitHub Pages.
+name: Web Build & Deploy
+
+on:
+  push:
+    branches:
+      - ccr-e5e142db-hisdnj
+      - main
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'app.json'
+      - 'app.config.js'
+      - 'package.json'
+      - 'scripts/web-cli.mjs'
+      - '.github/workflows/web-build.yml'
+  workflow_dispatch:
+    inputs:
+      supabase_url:
+        description: Override EXPO_PUBLIC_SUPABASE_URL (empty uses repository variable)
+        required: false
+        type: string
+      supabase_key:
+        description: Override EXPO_PUBLIC_SUPABASE_KEY, the publishable anon key (empty uses repository variable)
+        required: false
+        type: string
+      publish_gh_pages:
+        description: Deploy to GitHub Pages
+        required: false
+        type: boolean
+        default: true
+      base_url:
+        description: GitHub Pages path prefix (leave empty for /Stock-Overseee or '/' for custom domain)
+        required: false
+        type: string
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: web-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      CI: '1'
+      EXPO_PUBLIC_SUPABASE_URL: ${{ inputs.supabase_url || vars.EXPO_PUBLIC_SUPABASE_URL }}
+      EXPO_PUBLIC_SUPABASE_KEY: ${{ inputs.supabase_key || vars.EXPO_PUBLIC_SUPABASE_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Require Supabase URL and publishable key
+        run: |
+          if [ -z "$EXPO_PUBLIC_SUPABASE_URL" ] || [ -z "$EXPO_PUBLIC_SUPABASE_KEY" ]; then
+            echo "::error::Missing EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_KEY. Add both under Settings -> Secrets and variables -> Actions -> Variables."
+            exit 1
+          fi
+          case "$EXPO_PUBLIC_SUPABASE_URL$EXPO_PUBLIC_SUPABASE_KEY" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_KEY must each be a single line."
+              exit 1
+              ;;
+          esac
+          umask 077
+          escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+          {
+            printf 'EXPO_PUBLIC_SUPABASE_URL="%s"\n' "$(escape "$EXPO_PUBLIC_SUPABASE_URL")"
+            printf 'EXPO_PUBLIC_SUPABASE_KEY="%s"\n' "$(escape "$EXPO_PUBLIC_SUPABASE_KEY")"
+          } > .env
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Export root Web bundle (Vercel / Netlify / local serve)
+        run: npm run web:build
+
+      - name: Package Web zip
+        run: (cd dist && zip -r ../stock-overseee-web.zip .)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: stock-overseee-web
+          path: stock-overseee-web.zip
+
+      - name: Publish web release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: web-${{ github.run_number }}
+          name: Stock Overseee Web (build ${{ github.run_number }})
+          target_commitish: ${{ github.sha }}
+          prerelease: true
+          body: |
+            Download **stock-overseee-web.zip** and serve via `npm run web:serve` or any static host (Vercel, Netlify, Cloudflare Pages, Nginx).
+            Built from `${{ github.ref_name }}` @ ${{ github.sha }}.
+          files: stock-overseee-web.zip
+
+      - name: Setup GitHub Pages
+        id: pages
+        if: inputs.publish_gh_pages != false
+        continue-on-error: true
+        uses: actions/configure-pages@v5
+        with:
+          enablement: true
+
+      - name: Build GitHub Pages subpath bundle
+        if: steps.pages.outcome == 'success'
+        run: |
+          BASE_PATH="${{ inputs.base_url }}"
+          if [ -z "$BASE_PATH" ]; then
+            BASE_PATH="/${{ github.event.repository.name }}"
+          fi
+          if [ "$BASE_PATH" = "/" ]; then
+            npm run web:build -- --out dist-pages
+          else
+            npm run web:build -- --out dist-pages --base-url "$BASE_PATH"
+          fi
+
+      - name: Upload GitHub Pages artifact
+        if: steps.pages.outcome == 'success'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist-pages
+
+  deploy-pages:
+    if: needs.build.result == 'success' && (github.event_name == 'push' || inputs.publish_gh_pages != false)
+    needs: build
+    continue-on-error: true
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
