@@ -113,18 +113,22 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const p = (data as Profile | null) ?? null;
     let ids: string[] = [];
     let info = FREE_INFO;
+    let initialGate: null | 'replace' | 'revoked' | 'bound' = null;
     if (p?.role && p.is_active) {
-      const [{ data: rows }, planInfo] = await Promise.all([
+      const [{ data: rows }, planInfo, gateResult] = await Promise.all([
         supabase.rpc('my_location_ids'),
         getPlanInfo().catch(() => FREE_INFO),
+        registerDevice(false).catch(() => ({ ok: true as const })),
       ]);
       ids = ((rows ?? []) as (string | { my_location_ids: string })[]).map((r) =>
         typeof r === 'string' ? r : r.my_location_ids,
       );
       info = planInfo;
+      initialGate = deviceGateFrom(gateResult);
     }
     setMyLocations(ids);
     setPlan(info);
+    setDeviceGate(initialGate);
     setProfile(p);
     if (p) cacheSet('me', { profile: p, myLocations: ids, plan: info });
     setLoadedFor(userId);
@@ -154,7 +158,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         })
         .catch(() => {});
     };
-    run();
     const timer = setInterval(run, HEARTBEAT_MS);
     return () => {
       stop = true;

@@ -1,6 +1,6 @@
 import { useFocusEffect } from 'expo-router';
 import { useCallback, useState } from 'react';
-import { Alert, ScrollView, View } from 'react-native';
+import { Alert, Platform, ScrollView, View } from 'react-native';
 import { Button, Card, styles, Text } from '../components/ui';
 import { useAuth, useRole } from '../lib/auth';
 import {
@@ -68,8 +68,8 @@ export default function DevicesScreen() {
   return (
     <ScrollView style={styles.screen} contentContainerStyle={[styles.pad, { paddingBottom: 40 }]}>
       <Text style={styles.muted}>
-        Each account gets 1 Stock Oversee phone slot and 1 OverCam companion phone slot. The first sign-in in each app
-        binds it. Release either slot below without signing out the other app.
+        Each account gets 1 bound Stock Overseee phone and 1 bound OverCam phone. PC / Web browser logins do not use a
+        phone slot and automatically tag all Web stock changes with "Updated with WEB".
       </Text>
       <Text style={styles.muted}>
         Place is the city and country of the network address at sign-in. The app does not ask for GPS and does not
@@ -81,10 +81,13 @@ export default function DevicesScreen() {
       {active.map((d) => {
         const who = person(d);
         const isOvercam = d.app_kind === 'overcam';
-        const here = !isOvercam && d.device_key === mine;
-        const bound = isOvercam
-          ? who.boundCamera != null && who.boundCamera === d.device_key
-          : who.bound != null && who.bound === d.device_key;
+        const isWeb = d.os_name?.toLowerCase() === 'web';
+        const here = !isOvercam && !!mine && d.device_key === mine;
+        const bound =
+          !isWeb &&
+          (isOvercam
+            ? who.boundCamera != null && who.boundCamera === d.device_key
+            : who.bound != null && who.bound === d.device_key);
         const busyKey = isOvercam ? `cam:${d.user_id}` : d.user_id;
         return (
           <Card key={d.id} style={{ gap: 4 }}>
@@ -92,8 +95,9 @@ export default function DevicesScreen() {
               {who.name}
               {who.role ? ` · ${who.role}` : ''}
               {isOvercam ? ' · OverCam' : ''}
+              {isWeb ? ' · Web (not bound)' : ''}
               {bound ? ' · bound device' : ''}
-              {here ? ' · this device' : ''}
+              {here ? (isWeb ? ' · this browser' : ' · this device') : ''}
             </Text>
             <Text style={{ color: colors.text }}>
               {[d.model, [d.os_name, d.os_version].filter(Boolean).join(' ')].filter(Boolean).join(' · ') ||
@@ -141,36 +145,40 @@ export default function DevicesScreen() {
             )}
             {!here && !bound && (
               <Button
-                title="Sign out this device"
+                title={isWeb ? 'Sign out this Web session' : 'Sign out this device'}
                 variant="outline"
                 color={colors.out}
                 loading={busy === d.id}
                 onPress={() => {
-                  Alert.alert('Sign out this device?', `${who.name} will need to sign in again to use this app.`, [
-                    { text: 'Cancel', style: 'cancel' },
-                    {
-                      text: 'Sign out',
-                      style: 'destructive',
-                      onPress: async () => {
-                        setBusy(d.id);
-                        try {
-                          await revokeDevice(d.id);
-                          load();
-                        } catch (e) {
-                          Alert.alert('Could not sign out', (e as Error).message);
-                        } finally {
-                          setBusy(null);
-                        }
+                  Alert.alert(
+                    isWeb ? 'Sign out this Web session?' : 'Sign out this device?',
+                    `${who.name} will need to sign in again${isWeb ? ' in that browser' : ' to use this app'}.`,
+                    [
+                      { text: 'Cancel', style: 'cancel' },
+                      {
+                        text: 'Sign out',
+                        style: 'destructive',
+                        onPress: async () => {
+                          setBusy(d.id);
+                          try {
+                            await revokeDevice(d.id);
+                            load();
+                          } catch (e) {
+                            Alert.alert('Could not sign out', (e as Error).message);
+                          } finally {
+                            setBusy(null);
+                          }
+                        },
                       },
-                    },
-                  ]);
+                    ],
+                  );
                 }}
               />
             )}
           </Card>
         );
       })}
-      {hereIsBound(active, mine) && (
+      {Platform.OS !== 'web' && hereIsBound(active, mine) && (
         <Button
           title="Let the next phone become the bound device"
           variant="outline"
@@ -201,16 +209,20 @@ export default function DevicesScreen() {
       {revoked.map((d) => {
         const who = person(d);
         const isOvercam = d.app_kind === 'overcam';
-        const here = !isOvercam && d.device_key === mine;
-        const bound = isOvercam
-          ? who.boundCamera != null && who.boundCamera === d.device_key
-          : who.bound != null && who.bound === d.device_key;
+        const isWeb = d.os_name?.toLowerCase() === 'web';
+        const here = !isOvercam && !!mine && d.device_key === mine;
+        const bound =
+          !isWeb &&
+          (isOvercam
+            ? who.boundCamera != null && who.boundCamera === d.device_key
+            : who.bound != null && who.bound === d.device_key);
         const busyKey = isOvercam ? `cam:${d.user_id}` : d.user_id;
         return (
           <Card key={d.id} style={{ gap: 4, opacity: 0.85 }}>
             <Text style={styles.title}>
               {who.name}
               {isOvercam ? ' · OverCam' : ''}
+              {isWeb ? ' · Web' : ''}
               {bound ? ' · bound device' : ''}
             </Text>
             <Text style={styles.muted}>
@@ -259,5 +271,11 @@ export default function DevicesScreen() {
 }
 
 function hereIsBound(rows: MemberDevice[], mine: string) {
-  return rows.some((d) => d.app_kind !== 'overcam' && d.device_key === mine && !d.revoked_at);
+  return rows.some(
+    (d) =>
+      d.app_kind !== 'overcam' &&
+      d.os_name?.toLowerCase() !== 'web' &&
+      d.device_key === mine &&
+      !d.revoked_at,
+  );
 }
