@@ -48,6 +48,8 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 25
+    outputs:
+      pages_enabled: ${{ steps.upload_pages.outcome == 'success' }}
     env:
       CI: '1'
       EXPO_PUBLIC_SUPABASE_URL: ${{ inputs.supabase_url || vars.EXPO_PUBLIC_SUPABASE_URL }}
@@ -110,7 +112,7 @@ jobs:
 
       - name: Setup GitHub Pages
         id: pages
-        if: inputs.publish_gh_pages != false
+        if: github.event_name == 'push' || inputs.publish_gh_pages != false
         continue-on-error: true
         uses: actions/configure-pages@v5
         with:
@@ -130,13 +132,15 @@ jobs:
           fi
 
       - name: Upload GitHub Pages artifact
+        id: upload_pages
         if: steps.pages.outcome == 'success'
+        continue-on-error: true
         uses: actions/upload-pages-artifact@v3
         with:
           path: dist-pages
 
   deploy-pages:
-    if: needs.build.result == 'success' && (github.event_name == 'push' || inputs.publish_gh_pages != false)
+    if: needs.build.result == 'success' && needs.build.outputs.pages_enabled == 'true'
     needs: build
     continue-on-error: true
     permissions:
