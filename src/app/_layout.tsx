@@ -8,6 +8,9 @@ import { AuthProvider, useAuth } from '../lib/auth';
 import { BrandProvider, takePendingRoute } from '../lib/brand';
 import { routeForNotification } from '../lib/push';
 import { colors, fs } from '../lib/theme';
+import { installWebAlert } from '../lib/webAlert';
+
+installWebAlert();
 
 /** Opens the transfer / product a tapped phone notification is about. */
 function NotificationTaps({ ready }: { ready: boolean }) {

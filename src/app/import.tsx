@@ -3,7 +3,7 @@ import { File, Paths } from 'expo-file-system';
 import { router } from 'expo-router';
 import * as Sharing from 'expo-sharing';
 import { useEffect, useMemo, useState } from 'react';
-import { Alert, FlatList, Platform, Switch, View } from 'react-native';
+import { Alert, FlatList, Image, Platform, Switch, TextInput, View } from 'react-native';
 import { KeyboardView } from '../components/KeyboardView';
 import { LocationPicker } from '../components/LocationPicker';
 import { Button, Card, Chip, Field, styles, Text } from '../components/ui';
@@ -17,12 +17,15 @@ import {
   type ImportAdjustmentRow,
 } from '../lib/api';
 import { useLocationAccess } from '../lib/auth';
+import { formatLocalDate } from '../lib/docTime';
 import { defaultGradeTerm } from '../lib/grades';
+import { readPickedImageAsset } from '../lib/imageRead';
 import {
   checkAdjustments,
   checkImport,
   OPNAME_TEMPLATE_EXAMPLE,
   OPNAME_TEMPLATE_HEADER,
+  parsePhotoLinesToSheet,
   TEMPLATE_EXAMPLE,
   TEMPLATE_HEADER,
   type AdjustCheck,
@@ -78,6 +81,8 @@ export default function ImportScreen() {
 
   const [fileName, setFileName] = useState<string | null>(null);
   const [sheet, setSheet] = useState<string[][] | null>(null);
+  const [photoPreview, setPhotoPreview] = useState<{ uri: string; name: string; ocrAvailable: boolean } | null>(null);
+  const [photoText, setPhotoText] = useState('');
   const [showNew, setShowNew] = useState<ImportStatus | 'all'>('all');
   const [showAdj, setShowAdj] = useState<AdjustStatus | 'all'>('all');
   const [busy, setBusy] = useState(false);
@@ -159,21 +164,57 @@ export default function ImportScreen() {
   const shownNewRows = importCheck?.rows.filter((r) => showNew === 'all' || r.status === showNew) ?? [];
   const shownAdjRows = adjustCheck?.rows.filter((r) => showAdj === 'all' || r.status === showAdj) ?? [];
 
-  async function pick() {
+  async function pick(kind: 'any' | 'photo' = 'any') {
     setDone(null);
     try {
+      const mimeTypes =
+        kind === 'photo'
+          ? ['image/png', 'image/jpeg', 'image/webp', 'image/*']
+          : [
+              'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+              'text/csv',
+              'text/comma-separated-values',
+              'image/png',
+              'image/jpeg',
+              'image/webp',
+              'image/*',
+              '*/*',
+            ];
       const res = await DocumentPicker.getDocumentAsync({
-        type: [
-          'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-          'text/csv',
-          'text/comma-separated-values',
-          'application/octet-stream',
-        ],
+        type: mimeTypes,
         copyToCacheDirectory: true,
       });
       if (res.canceled || !res.assets?.[0]) return;
       const asset = res.assets[0];
       setBusy(true);
+
+      const isImage =
+        kind === 'photo' ||
+        /\.(png|jpe?g|webp|heic|bmp)$/i.test(asset.name || '') ||
+        Boolean(asset.mimeType?.startsWith('image/'));
+
+      if (isImage) {
+        const picked = await readPickedImageAsset(asset);
+        await reload();
+        const freshProds = await listProducts().catch(() => products);
+        cacheSet('products', freshProds);
+        setProducts(freshProds);
+
+        const extractedLines = picked.barcodes.length
+          ? [...picked.barcodes, ...picked.textBlocks.filter((t) => !picked.barcodes.includes(t))]
+          : picked.textBlocks;
+        const text = extractedLines.join('\n');
+        setPhotoPreview({ uri: picked.uri, name: picked.name, ocrAvailable: picked.ocrAvailable });
+        setPhotoText(text);
+        setFileName(picked.name);
+        setSheet(text.trim() ? parsePhotoLinesToSheet(text, mode) : null);
+        setShowNew('all');
+        setShowAdj('all');
+        return;
+      }
+
+      setPhotoPreview(null);
+      setPhotoText('');
       const bytes = await fileBytes(asset);
       const isCsv = /\.csv$/i.test(asset.name) || asset.mimeType?.includes('csv');
       const rowsRead = isCsv ? readCsv(new TextDecoder().decode(bytes)) : readXlsx(bytes);
@@ -192,30 +233,53 @@ export default function ImportScreen() {
     }
   }
 
+  async function shareOrDownloadXlsx(fname: string, bytes: Uint8Array, dialogTitle: string) {
+    if (Platform.OS === 'web') {
+      const blob = new Blob([bytes as BlobPart], {
+        type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fname;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      return;
+    }
+    const file = new File(Paths.cache, fname);
+    file.create({ overwrite: true });
+    await file.write(bytes);
+    await Sharing.shareAsync(file.uri, {
+      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      dialogTitle,
+    });
+  }
+
   async function downloadTemplate() {
     try {
       const dataRows = mode === 'adjust' ? [OPNAME_TEMPLATE_HEADER, OPNAME_TEMPLATE_EXAMPLE] : [TEMPLATE_HEADER, TEMPLATE_EXAMPLE];
       const fname = mode === 'adjust' ? 'stock-opname-template.xlsx' : 'item-import-template.xlsx';
       const bytes = writeXlsx(dataRows);
-      if (Platform.OS === 'web') {
-        const blob = new Blob([bytes as BlobPart], {
-          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        });
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(blob);
-        a.download = fname;
-        a.click();
-        return;
-      }
-      const file = new File(Paths.cache, fname);
-      file.create({ overwrite: true });
-      await file.write(bytes);
-      await Sharing.shareAsync(file.uri, {
-        mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-        dialogTitle: mode === 'adjust' ? 'Stock opname template' : 'Item import template',
-      });
+      await shareOrDownloadXlsx(fname, bytes, mode === 'adjust' ? 'Stock opname template' : 'Item import template');
     } catch (e) {
       Alert.alert('Could not make the template', (e as Error).message);
+    }
+  }
+
+  async function downloadOpnameCurrentStock() {
+    try {
+      const active = [...products.filter((p) => p.is_active)].sort((a, b) => a.name.localeCompare(b.name));
+      const locCode = defaultLoc?.code || defaultLoc?.name || '';
+      const rows = active.map((p) => {
+        const qty = defaultLoc ? (stockByKey.get(`${defaultLoc.id}|${p.id}`) ?? 0) : 0;
+        return [p.barcode || '', p.name, String(qty), locCode, ''];
+      });
+      const safeLoc = (defaultLoc?.code || 'stock').replace(/[^a-zA-Z0-9_-]+/g, '-');
+      const fname = `stock-opname-${safeLoc}-${formatLocalDate()}.xlsx`;
+      const bytes = writeXlsx([OPNAME_TEMPLATE_HEADER, ...(rows.length ? rows : [OPNAME_TEMPLATE_EXAMPLE])]);
+      await shareOrDownloadXlsx(fname, bytes, 'Current Stock Opname Sheet');
+    } catch (e) {
+      Alert.alert('Could not export current stock sheet', (e as Error).message);
     }
   }
 
@@ -248,6 +312,8 @@ export default function ImportScreen() {
       setProducts(fresh);
       await reload();
       setSheet(null);
+      setPhotoPreview(null);
+      setPhotoText('');
       setDone(
         `Added ${added} item${added === 1 ? '' : 's'}` +
           (stocked ? `, opening stock on ${stocked}` : '') +
@@ -281,6 +347,8 @@ export default function ImportScreen() {
       }
       await refreshCatalogAndStock();
       setSheet(null);
+      setPhotoPreview(null);
+      setPhotoText('');
       const clientUnchanged = adjustCounts.same;
       const totalUnchanged = unchanged + clientUnchanged;
       setDone(
@@ -326,6 +394,9 @@ export default function ImportScreen() {
               onPress={() => {
                 setMode('new');
                 setDone(null);
+                if (photoPreview) {
+                  setSheet(photoText.trim() ? parsePhotoLinesToSheet(photoText, 'new') : null);
+                }
               }}
             />
             <Chip
@@ -335,6 +406,9 @@ export default function ImportScreen() {
               onPress={() => {
                 setMode('adjust');
                 setDone(null);
+                if (photoPreview) {
+                  setSheet(photoText.trim() ? parsePhotoLinesToSheet(photoText, 'adjust') : null);
+                }
               }}
             />
           </View>
@@ -343,10 +417,11 @@ export default function ImportScreen() {
             <Card>
               <Text style={styles.title}>Add new catalog items</Text>
               <Text style={{ color: colors.text }}>
-                1. A list of item names, one per row (split with the Recognition Table).
+                1. Pick an Excel/CSV sheet OR a PNG/JPG photo of your item list (one per line/row, split with the Recognition
+                Table).
               </Text>
               <Text style={{ color: colors.text }}>
-                2. Or the template: Category · Grade · Label 1-3 · Size 1-5 · Brand · Mark · Unit · Min stock · Code ·
+                2. Or use the template: Category · Grade · Label 1-3 · Size 1-5 · Brand · Mark · Unit · Min stock · Code ·
                 Qty · Location · Remark. Blank grade uses the standard grade ({standardName ?? 'B'}).
               </Text>
               <Text style={styles.muted}>To update real-time stock counts on existing items, switch to Stock Opname / Adjust.</Text>
@@ -355,8 +430,8 @@ export default function ImportScreen() {
             <Card style={{ gap: 10 }}>
               <Text style={styles.title}>Stock Opname / Adjust real-time stock</Text>
               <Text style={{ color: colors.text }}>
-                Matches rows to existing items ONLY by Code/Barcode, Item Name, or Parts — zero duplicates will ever be
-                created. Columns: Code · Name · Qty · Location (optional) · Note (optional).
+                Matches rows from Excel/CSV or PNG/JPG photo to existing items ONLY by Code/Barcode, Item Name, or Parts —
+                zero duplicates will ever be created. Columns: Code · Name · Qty · Location (optional) · Note (optional).
               </Text>
               {locations.length > 0 && (
                 <>
@@ -374,14 +449,95 @@ export default function ImportScreen() {
             </Card>
           )}
 
-          <View style={styles.row}>
-            <Button title="Pick Excel file" style={{ flex: 1 }} onPress={pick} loading={busy && !sheet} />
+          <View style={[styles.row, { flexWrap: 'wrap' }]}>
+            <Button
+              title="Pick Excel / CSV"
+              style={{ flex: 1 }}
+              onPress={() => pick('any')}
+              loading={busy && !sheet}
+            />
+            <Button
+              title="Pick PNG / Photo"
+              variant="outline"
+              onPress={() => pick('photo')}
+              disabled={busy}
+            />
             <Button
               title={mode === 'adjust' ? 'Opname template' : 'Template'}
               variant="outline"
               onPress={downloadTemplate}
             />
+            {mode === 'adjust' && (
+              <Button
+                title="Current Stock (.xlsx)"
+                variant="outline"
+                color={colors.adjust}
+                onPress={downloadOpnameCurrentStock}
+              />
+            )}
           </View>
+
+          {photoPreview && (
+            <Card style={{ gap: 8 }}>
+              <View style={[styles.row, { alignItems: 'center', gap: 10 }]}>
+                <Image
+                  source={{ uri: photoPreview.uri }}
+                  style={{ width: 68, height: 68, borderRadius: 8, backgroundColor: colors.bg }}
+                  resizeMode="cover"
+                />
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={{ color: colors.text, fontWeight: '700' }} numberOfLines={1}>
+                    Photo: {photoPreview.name}
+                  </Text>
+                  <Text style={styles.muted}>
+                    {photoPreview.ocrAvailable
+                      ? 'Lines read from photo (1 item per line). Edit text or quantities anytime.'
+                      : mode === 'adjust'
+                        ? 'Type each line from photo as: Item Name = Qty (e.g. PLAT BESI SS400 15MMX4X8 KP NS = 12)'
+                        : 'Type 1 item name per line from this photo below.'}
+                  </Text>
+                </View>
+              </View>
+              <Text style={styles.label}>Lines Read from Photo (1 item per line)</Text>
+              <TextInput
+                style={[styles.input, { minHeight: 96, textAlignVertical: 'top' }]}
+                multiline
+                placeholder={
+                  mode === 'adjust'
+                    ? 'PLAT BESI SS400 15MMX4X8 KP NS = 12\nPIPA HITAM 2" X 6M = 8'
+                    : 'PLAT BESI SS400 15MMX4X8 KP NS\nPIPA HITAM 2" X 6M'
+                }
+                placeholderTextColor={colors.muted}
+                value={photoText}
+                onChangeText={(txt) => {
+                  setPhotoText(txt);
+                  setSheet(txt.trim() ? parsePhotoLinesToSheet(txt, mode) : null);
+                }}
+                autoCapitalize="characters"
+              />
+              <View style={styles.row}>
+                <Button
+                  title="Refresh Recognition"
+                  style={{ flex: 1 }}
+                  variant="outline"
+                  onPress={() => {
+                    reload();
+                    setSheet(photoText.trim() ? parsePhotoLinesToSheet(photoText, mode) : null);
+                  }}
+                />
+                <Button
+                  title="Clear photo"
+                  variant="outline"
+                  onPress={() => {
+                    setPhotoPreview(null);
+                    setPhotoText('');
+                    setSheet(null);
+                    setFileName(null);
+                  }}
+                />
+              </View>
+            </Card>
+          )}
 
           {done && (
             <Card style={{ borderColor: colors.in }}>

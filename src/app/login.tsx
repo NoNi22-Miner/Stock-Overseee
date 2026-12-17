@@ -14,23 +14,27 @@ export default function Login() {
   const [login, setLogin] = useState('');
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
   // The company look of the last team on this phone.
   const { theme, companyName } = useBrand();
 
   async function signIn() {
     setBusy(true);
+    setErrorMsg(null);
     try {
       const email = await resolveLogin(login);
       const { error } = await supabase.auth.signInWithPassword({ email, password });
       if (error) {
-        // Same message whatever was wrong, so it does not reveal which accounts exist.
-        Alert.alert(
-          'Sign in failed',
-          /invalid login credentials|banned/i.test(error.message) ? 'Wrong login or password.' : error.message,
-        );
+        const friendly = /invalid login credentials|banned/i.test(error.message)
+          ? 'Wrong login or password.'
+          : error.message;
+        setErrorMsg(friendly);
+        Alert.alert('Sign in failed', friendly);
       }
     } catch (e) {
-      Alert.alert('Sign in failed', (e as Error).message);
+      const msg = (e as Error).message;
+      setErrorMsg(msg);
+      Alert.alert('Sign in failed', msg);
     } finally {
       setBusy(false);
     }
@@ -42,7 +46,10 @@ export default function Login() {
     <SafeAreaView style={styles.screen}>
       <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={{ flex: 1 }}>
         <ScrollView
-          contentContainerStyle={[styles.pad, { flexGrow: 1, justifyContent: 'center', gap: 16 }]}
+          contentContainerStyle={[
+            styles.pad,
+            { flexGrow: 1, justifyContent: 'center', gap: 16, maxWidth: 460, width: '100%', alignSelf: 'center' },
+          ]}
           keyboardShouldPersistTaps="handled"
         >
           <View style={{ gap: 8, marginBottom: 12 }}>
@@ -58,7 +65,10 @@ export default function Login() {
           <Field
             label="UserID / Username / Email"
             value={login}
-            onChangeText={setLogin}
+            onChangeText={(v) => {
+              setLogin(v);
+              setErrorMsg(null);
+            }}
             autoCapitalize="none"
             autoCorrect={false}
             autoComplete="username"
@@ -67,11 +77,27 @@ export default function Login() {
           <Field
             label="Password"
             value={password}
-            onChangeText={setPassword}
+            onChangeText={(v) => {
+              setPassword(v);
+              setErrorMsg(null);
+            }}
             secureTextEntry
             autoComplete="password"
             onSubmitEditing={() => ready && signIn()}
           />
+          {errorMsg ? (
+            <View
+              style={{
+                borderWidth: 1,
+                borderColor: colors.out,
+                backgroundColor: colors.card,
+                borderRadius: 10,
+                padding: 10,
+              }}
+            >
+              <Text style={{ color: colors.out, fontWeight: '700' }}>{errorMsg}</Text>
+            </View>
+          ) : null}
           <Button title="Sign in" onPress={signIn} loading={busy} disabled={!ready} />
 
           <View style={{ alignItems: 'center', gap: 6, marginTop: 8 }}>

@@ -35,10 +35,12 @@ function daysAgoDate(days: number): string {
 async function deliverFile(filename: string, bytes: Uint8Array, mimeType: string, dialogTitle: string) {
   if (Platform.OS === 'web') {
     const blob = new Blob([bytes as BlobPart], { type: mimeType });
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
+    a.href = url;
     a.download = filename;
     a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1500);
     return;
   }
   const file = new File(Paths.cache, filename);
@@ -216,10 +218,40 @@ export default function ExportScreen() {
     <KeyboardScrollView style={styles.screen} contentContainerStyle={[styles.pad, { paddingBottom: 48 }]}>
       <View style={styles.row}>
         {canImport && (
-          <Chip label="← Import / Opname" active={false} color={colors.primary} onPress={() => router.replace('/import')} />
+          <Chip label="← Import / Photo" active={false} color={colors.primary} onPress={() => router.replace('/import')} />
         )}
         <Chip label="Export / Extract CSO" active color={colors.primary} onPress={() => {}} />
       </View>
+
+      <Card style={{ gap: 8 }}>
+        <Text style={styles.title}>Quick 1-Tap Exports</Text>
+        <View style={styles.chipRow}>
+          <Chip
+            label="Full CSO (.xlsx)"
+            active={false}
+            color={colors.primary}
+            onPress={() => runExport('quick-full', exportFullWorkbook)}
+          />
+          <Chip
+            label="Opname Sheet (.xlsx)"
+            active={false}
+            color={colors.in}
+            onPress={() => runExport('quick-opname', () => exportSingleSheet('Catalog Opname', 'cso-opname', 'xlsx'))}
+          />
+          <Chip
+            label="Movements (.xlsx)"
+            active={false}
+            color={colors.primary}
+            onPress={() => runExport('quick-moves', () => exportSingleSheet('Movements', 'cso-movements', 'xlsx'))}
+          />
+          <Chip
+            label="Consolidation (.xlsx)"
+            active={false}
+            color={colors.warn}
+            onPress={() => runExport('quick-short', () => exportSingleSheet('Consolidation', 'cso-consolidation', 'xlsx'))}
+          />
+        </View>
+      </Card>
 
       <Card style={{ gap: 10 }}>
         <Text style={styles.title}>CSO Data Extract Filter</Text>
