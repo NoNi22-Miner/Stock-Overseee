@@ -69,7 +69,7 @@ export default function DevicesScreen() {
     <ScrollView style={styles.screen} contentContainerStyle={[styles.pad, { paddingBottom: 40 }]}>
       <Text style={styles.muted}>
         Each account gets 1 bound Stock Overseee phone and 1 bound OverCam phone. PC / Web browser logins do not use a
-        phone slot and automatically tag all Web stock changes with "Updated with WEB".
+        phone slot and automatically tag all Web stock changes with &quot;Updated with WEB&quot;.
       </Text>
       <Text style={styles.muted}>
         Place is the city and country of the network address at sign-in. The app does not ask for GPS and does not

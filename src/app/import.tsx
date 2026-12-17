@@ -427,7 +427,7 @@ export default function ImportScreen() {
               <Text style={styles.muted}>To update real-time stock counts on existing items, switch to Stock Opname / Adjust.</Text>
               {Platform.OS === 'web' && (
                 <Text style={{ color: colors.primary, fontWeight: '600' }}>
-                  Web / PC Mode · Does not consume mobile device slot · Opening stock notes tag "Updated with WEB".
+                  Web / PC Mode · Does not consume mobile device slot · Opening stock notes tag &quot;Updated with WEB&quot;.
                 </Text>
               )}
             </Card>
@@ -440,7 +440,7 @@ export default function ImportScreen() {
               </Text>
               {Platform.OS === 'web' && (
                 <Text style={{ color: colors.primary, fontWeight: '600' }}>
-                  Web / PC Mode · Does not consume mobile device slot · Stock adjustments auto-tag "Updated with WEB".
+                  Web / PC Mode · Does not consume mobile device slot · Stock adjustments auto-tag &quot;Updated with WEB&quot;.
                 </Text>
               )}
               {locations.length > 0 && (
