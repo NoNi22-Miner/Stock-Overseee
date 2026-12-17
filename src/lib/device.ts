@@ -8,19 +8,33 @@ import { supabase } from './supabase';
 
 const KEY = 'device:key';
 let deviceKey = '';
+let cachedPlace: string | null = null;
+let placeLookedUp = false;
 
 export function currentDeviceKey() {
   return deviceKey;
 }
 
 export async function loadDeviceKey() {
-  if (deviceKey) return deviceKey;
+  if (deviceKey) {
+    if (Platform.OS === 'web' && !deviceKey.startsWith('web-')) {
+      deviceKey = `web-${deviceKey}`.slice(0, 80);
+      AsyncStorage.setItem(KEY, deviceKey).catch(() => {});
+    }
+    return deviceKey;
+  }
   try {
     const saved = await AsyncStorage.getItem(KEY);
-    deviceKey = saved && saved.length >= 8 ? saved : newClientId();
+    if (saved && saved.length >= 8) {
+      deviceKey = Platform.OS === 'web' && !saved.startsWith('web-') ? `web-${saved}`.slice(0, 80) : saved;
+    } else {
+      const fresh = newClientId();
+      deviceKey = Platform.OS === 'web' ? `web-${fresh}`.slice(0, 80) : fresh;
+    }
     if (deviceKey !== saved) await AsyncStorage.setItem(KEY, deviceKey);
   } catch {
-    deviceKey = deviceKey || newClientId();
+    const fresh = deviceKey || newClientId();
+    deviceKey = Platform.OS === 'web' && !fresh.startsWith('web-') ? `web-${fresh}`.slice(0, 80) : fresh;
   }
   return deviceKey;
 }
@@ -29,7 +43,26 @@ function appVersion() {
   return Constants.expoConfig?.version ?? Constants.nativeAppVersion ?? '';
 }
 
+function webModelName(): string {
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
+  let os = 'Browser';
+  if (/Windows/i.test(ua)) os = 'Windows PC';
+  else if (/Macintosh|Mac OS/i.test(ua)) os = 'Mac';
+  else if (/Android/i.test(ua)) os = 'Mobile Web';
+  else if (/iPhone|iPad|iPod/i.test(ua)) os = 'iOS Web';
+  else if (/Linux/i.test(ua)) os = 'Linux PC';
+
+  let browser = '';
+  if (/Edg\//i.test(ua)) browser = 'Edge';
+  else if (/Chrome\//i.test(ua)) browser = 'Chrome';
+  else if (/Firefox\//i.test(ua)) browser = 'Firefox';
+  else if (/Safari\//i.test(ua)) browser = 'Safari';
+
+  return (browser ? `Web · ${os} (${browser})` : `Web · ${os}`).slice(0, 80);
+}
+
 function modelName() {
+  if (Platform.OS === 'web') return webModelName();
   const named = (Constants as { deviceName?: string }).deviceName;
   if (named) return named;
   if (Platform.OS === 'ios') return 'iPhone';
@@ -69,14 +102,13 @@ export function deviceGateFrom(result: DeviceGate): null | 'replace' | 'revoked'
 
 export async function registerDevice(replace = false): Promise<DeviceGate> {
   const key = await loadDeviceKey();
-  const place = await coarsePlace().catch(() => null);
   const { data, error } = await supabase.rpc('register_device', {
     p_device_key: key,
     p_model: modelName(),
     p_os_name: Platform.OS,
     p_os_version: String(Platform.Version ?? ''),
     p_app_version: appVersion(),
-    p_place: place,
+    p_place: cachedPlace,
     p_replace: replace,
   });
   if (error) {
@@ -84,7 +116,32 @@ export async function registerDevice(replace = false): Promise<DeviceGate> {
     throw new Error(error.message);
   }
   const row = (data ?? {}) as { ok?: boolean; code?: string };
-  if (row.ok) return { ok: true };
+  if (row.ok) {
+    if (!placeLookedUp) {
+      placeLookedUp = true;
+      coarsePlace()
+        .then((p) => {
+          if (!p) return;
+          cachedPlace = p;
+          supabase
+            .rpc('register_device', {
+              p_device_key: key,
+              p_model: modelName(),
+              p_os_name: Platform.OS,
+              p_os_version: String(Platform.Version ?? ''),
+              p_app_version: appVersion(),
+              p_place: p,
+              p_replace: false,
+            })
+            .then(
+              () => {},
+              () => {},
+            );
+        })
+        .catch(() => {});
+    }
+    return { ok: true };
+  }
   if (row.code === 'replace_required' || row.code === 'revoked' || row.code === 'bound_elsewhere') {
     return { ok: false, code: row.code };
   }

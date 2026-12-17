@@ -3,6 +3,7 @@ import { useCallback, useMemo, useRef, useState, type ComponentRef } from 'react
 import {
   Image,
   LayoutChangeEvent,
+  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -16,6 +17,7 @@ import { LocationPicker } from '../../components/LocationPicker';
 import { isRepeatable, RecentMoves, type RecentFilter } from '../../components/RecentMoves';
 import { Button, Card, Chip, Field, styles, Text } from '../../components/ui';
 import { pickAndReadImageFile, type PickedImageResult } from '../../lib/imageRead';
+import { stripWebNote } from '../../lib/webNote';
 import {
   formatQty,
   listHistory,
@@ -757,7 +759,7 @@ export default function ScanScreen() {
     }
     if (m.doc_type && recognition.docTypes.includes(m.doc_type)) setDocType(m.doc_type);
     setDocNumber(m.doc_number ?? '');
-    setNote(m.note ?? '');
+    setNote(stripWebNote(m.note));
     stampNow();
     setCart([
       {
@@ -793,7 +795,7 @@ export default function ScanScreen() {
         to_id: m.to_location_id,
         from_code: m.from_code,
         to_code: m.to_code,
-        note: m.note ?? '',
+        note: stripWebNote(m.note),
         doc_type: useDocType,
         doc_number: m.doc_number ?? null,
         doc_at: nowIso,
@@ -1477,6 +1479,11 @@ export default function ScanScreen() {
                 placeholder={anySpecialGrade ? 'Reason for non-standard grade, customer, truck…' : 'Customer, truck plate, or note…'}
                 maxLength={400}
               />
+              {Platform.OS === 'web' && (
+                <Text style={{ color: colors.primary, fontWeight: '600' }}>
+                  Web / PC Mode · Does not consume mobile device slot · Saved entries auto-tag "Updated with WEB".
+                </Text>
+              )}
 
               <View style={styles.row}>
                 <Button title="← Edit Qty" variant="outline" onPress={() => setLayer(2)} />
@@ -1517,6 +1524,11 @@ export default function ScanScreen() {
                 <Text style={{ color: colors.text, fontWeight: '700' }}>Route: {routeLabel}</Text>
                 <Text style={styles.muted}>Document Date/Time: {docDate} {docTime}</Text>
                 {!!note.trim() && <Text style={styles.muted}>Note: {note.trim()}</Text>}
+                {Platform.OS === 'web' && (
+                  <Text style={{ color: colors.primary, fontWeight: '600' }}>
+                    Note tag on Web: Updated with WEB (no mobile device slot used)
+                  </Text>
+                )}
                 {plan.locked && (
                   <Text style={{ color: colors.warn, fontWeight: '700' }}>
                     Plan read-only: upgrade plan or ask Team Leader to save moves.

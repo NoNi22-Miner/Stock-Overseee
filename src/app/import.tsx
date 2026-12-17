@@ -425,6 +425,11 @@ export default function ImportScreen() {
                 Qty · Location · Remark. Blank grade uses the standard grade ({standardName ?? 'B'}).
               </Text>
               <Text style={styles.muted}>To update real-time stock counts on existing items, switch to Stock Opname / Adjust.</Text>
+              {Platform.OS === 'web' && (
+                <Text style={{ color: colors.primary, fontWeight: '600' }}>
+                  Web / PC Mode · Does not consume mobile device slot · Opening stock notes tag "Updated with WEB".
+                </Text>
+              )}
             </Card>
           ) : (
             <Card style={{ gap: 10 }}>
@@ -433,6 +438,11 @@ export default function ImportScreen() {
                 Matches rows from Excel/CSV or PNG/JPG photo to existing items ONLY by Code/Barcode, Item Name, or Parts —
                 zero duplicates will ever be created. Columns: Code · Name · Qty · Location (optional) · Note (optional).
               </Text>
+              {Platform.OS === 'web' && (
+                <Text style={{ color: colors.primary, fontWeight: '600' }}>
+                  Web / PC Mode · Does not consume mobile device slot · Stock adjustments auto-tag "Updated with WEB".
+                </Text>
+              )}
               {locations.length > 0 && (
                 <>
                   <Text style={styles.label}>Default location (when row Location is blank)</Text>
