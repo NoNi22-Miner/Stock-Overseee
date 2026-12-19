@@ -152,6 +152,12 @@ export const dev = {
   answer: (id: number, status: RequestStatus, reply: string) =>
     rpc<void>('dev_answer_request', { p_id: id, p_status: status, p_reply: reply }),
   setContact: (value: string) => rpc<void>('dev_set_contact', { p_value: value }),
+  signupPolicy: () => rpc<'open' | 'invite' | 'closed'>('signup_policy'),
+  setSignupPolicy: (mode: 'open' | 'invite' | 'closed', inviteCode?: string | null) =>
+    rpc<'open' | 'invite' | 'closed'>('dev_set_signup_policy', {
+      p_mode: mode,
+      p_invite_code: inviteCode?.trim() || null,
+    }),
 };
 
 export function codeLabel(c: Pick<DevCode, 'plan' | 'months'>) {

@@ -7,14 +7,31 @@ const LOGIN_DOMAIN = 'users.stock-overseee.invalid';
 const ROLES = ['oversee', 'staff', 'onlooker'] as const;
 const LOGIN_NAME = /^[a-z0-9._-]{3,32}$/;
 
-const cors = {
-  'Access-Control-Allow-Origin': '*',
+const BASE_CORS = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
 };
 
-function json(body: unknown, status = 200) {
-  return new Response(JSON.stringify(body), { status, headers: { ...cors, 'Content-Type': 'application/json' } });
+function resolveCors(req: Request): { headers: Record<string, string>; originAllowed: boolean } {
+  const allowList = (Deno.env.get('ALLOWED_ORIGINS') ?? '')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const origin = req.headers.get('Origin') ?? '';
+  if (allowList.length === 0) {
+    return { headers: { ...BASE_CORS, 'Access-Control-Allow-Origin': '*' }, originAllowed: true };
+  }
+  if (!origin) {
+    return { headers: { ...BASE_CORS, Vary: 'Origin' }, originAllowed: true };
+  }
+  if (allowList.includes(origin)) {
+    return { headers: { ...BASE_CORS, 'Access-Control-Allow-Origin': origin, Vary: 'Origin' }, originAllowed: true };
+  }
+  return { headers: { ...BASE_CORS, Vary: 'Origin' }, originAllowed: false };
+}
+
+function json(body: unknown, status = 200, corsHeaders: Record<string, string> = { ...BASE_CORS, 'Access-Control-Allow-Origin': '*' }) {
+  return new Response(JSON.stringify(body), { status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
 }
 
 function secretKey(): string {
@@ -115,9 +132,24 @@ async function getMember(userId: unknown, teamId: string) {
   return data as { id: string; role: string | null; team_id: string };
 }
 
+function decodeJwtSessionId(jwt: string): string | null {
+  try {
+    const parts = jwt.split('.');
+    if (parts.length < 2) return null;
+    const b64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const pad = b64 + '='.repeat((4 - (b64.length % 4)) % 4);
+    const parsed = JSON.parse(atob(pad)) as { session_id?: unknown };
+    return typeof parsed.session_id === 'string' && parsed.session_id.trim() ? parsed.session_id.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 Deno.serve(async (req) => {
-  if (req.method === 'OPTIONS') return new Response('ok', { headers: cors });
-  if (req.method !== 'POST') return json({ error: 'Use POST' }, 405);
+  const { headers: corsHeaders, originAllowed } = resolveCors(req);
+  if (req.method === 'OPTIONS') return new Response('ok', { headers: corsHeaders });
+  if (!originAllowed) return json({ error: 'Origin not allowed' }, 403, corsHeaders);
+  if (req.method !== 'POST') return json({ error: 'Use POST' }, 405, corsHeaders);
 
   try {
     // Caller must be the active Team Leader of a team.
@@ -127,11 +159,28 @@ Deno.serve(async (req) => {
     if (authErr || !auth.user) throw new HttpError(401, 'Not signed in');
     const { data: me } = await admin
       .from('profiles')
-      .select('role, is_active, team_id')
+      .select('role, is_active, team_id, bound_device_key')
       .eq('id', auth.user.id)
       .maybeSingle();
     if (me?.role !== 'owner' || !me.is_active || !me.team_id) {
       throw new HttpError(403, 'Only the Team Leader can manage accounts');
+    }
+    const sessionId = decodeJwtSessionId(token);
+    if (sessionId) {
+      const { data: sess } = await admin
+        .from('device_sessions')
+        .select('session_id, revoked_at, member_devices(app_kind, device_key, os_name, revoked_at)')
+        .eq('session_id', sessionId)
+        .eq('user_id', auth.user.id)
+        .maybeSingle();
+      const devRaw = sess?.member_devices;
+      const dev = Array.isArray(devRaw) ? devRaw[0] : devRaw;
+      if (sess?.revoked_at || dev?.revoked_at) {
+        throw new HttpError(403, 'This device was signed out.');
+      }
+      if (dev?.device_key && (dev.os_name ?? '').toLowerCase() !== 'web' && me.bound_device_key && dev.device_key !== me.bound_device_key) {
+        throw new HttpError(403, 'The Team Leader account is bound to another device.');
+      }
     }
     const teamId: string = me.team_id;
 
@@ -177,7 +226,7 @@ Deno.serve(async (req) => {
           await admin.auth.admin.deleteUser(created.user.id);
           throw e;
         }
-        return json({ ok: true, id: created.user.id });
+        return json({ ok: true, id: created.user.id }, 200, corsHeaders);
       }
 
       case 'update': {
@@ -218,7 +267,7 @@ Deno.serve(async (req) => {
         if (target.role !== 'owner' && (body.all_locations !== undefined || body.location_ids !== undefined)) {
           await setLocations(target.id, teamId, await checkLocations(body, teamId));
         }
-        return json({ ok: true });
+        return json({ ok: true }, 200, corsHeaders);
       }
 
       case 'set_password': {
@@ -226,7 +275,7 @@ Deno.serve(async (req) => {
         const password = checkPassword(body.password);
         const { error } = await admin.auth.admin.updateUserById(target.id, { password });
         if (error) throw new HttpError(500, error.message);
-        return json({ ok: true });
+        return json({ ok: true }, 200, corsHeaders);
       }
 
       case 'delete': {
@@ -234,7 +283,7 @@ Deno.serve(async (req) => {
         if (target.role === 'owner') throw new HttpError(400, 'Use "Delete team" to remove the Team Leader account');
         const { error } = await admin.auth.admin.deleteUser(target.id);
         if (error) throw new HttpError(500, error.message);
-        return json({ ok: true });
+        return json({ ok: true }, 200, corsHeaders);
       }
 
       case 'delete_team': {
@@ -257,7 +306,7 @@ Deno.serve(async (req) => {
         await admin.from('teams').delete().eq('id', teamId);
         const { error } = await admin.auth.admin.deleteUser(auth.user.id);
         if (error) throw new HttpError(500, error.message);
-        return json({ ok: true });
+        return json({ ok: true }, 200, corsHeaders);
       }
 
       default:
@@ -265,6 +314,6 @@ Deno.serve(async (req) => {
     }
   } catch (e) {
     const status = e instanceof HttpError ? e.status : 500;
-    return json({ error: (e as Error).message }, status);
+    return json({ error: (e as Error).message }, status, corsHeaders);
   }
 });

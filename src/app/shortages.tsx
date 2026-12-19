@@ -10,7 +10,8 @@ import {
   stockForProducts,
   type ShortageResolveMode,
 } from '../lib/api';
-import { useLocationAccess } from '../lib/auth';
+import { useLocationAccess, useRole } from '../lib/auth';
+import { can } from '../lib/roles';
 import { colors, fs } from '../lib/theme';
 import { timeAgo } from '../lib/time';
 import type { Location, ShortageStatus, StockShortageRow } from '../lib/types';
@@ -21,6 +22,9 @@ import type { Location, ShortageStatus, StockShortageRow } from '../lib/types';
  */
 export default function ShortagesScreen() {
   const canAccess = useLocationAccess();
+  const role = useRole();
+  const canWriteOffShortage = can.adjustStock(role);
+  const canReconcileIn = can.moveStock(role);
   const [filter, setFilter] = useState<'open' | 'history'>('open');
   const [locFilter, setLocFilter] = useState<string | null>(null);
   const [locations, setLocations] = useState<Location[]>([]);
@@ -158,7 +162,7 @@ export default function ShortagesScreen() {
         }
         renderItem={({ item: s }) => {
           const onHand = onHandByKey.get(`${s.location_id}|${s.product_id}`) ?? 0;
-          const canEdit = s.status === 'open' && canAccess(s.location_id);
+          const canEdit = s.status === 'open' && canAccess(s.location_id) && canReconcileIn;
           const enoughNow = onHand >= s.missing_qty;
           const isOvercam = s.job_ref && s.job_ref !== 'STOCK-OVERSEE';
           return (
@@ -231,39 +235,45 @@ export default function ShortagesScreen() {
                           }
                         />
                       )}
-                      <View style={styles.row}>
-                        <Button
-                          title="Mark counted"
-                          variant="outline"
-                          style={{ flex: 1 }}
-                          loading={busyId === s.id}
-                          onPress={() =>
-                            confirmResolve(
-                              s,
-                              'mark_counted',
-                              'Mark counted?',
-                              'Close this shortage after verifying physical stock (without deducting extra qty).',
-                              'Mark counted',
-                            )
-                          }
-                        />
-                        <Button
-                          title="Dismiss"
-                          variant="outline"
-                          color={colors.muted}
-                          style={{ flex: 1 }}
-                          loading={busyId === s.id}
-                          onPress={() =>
-                            confirmResolve(
-                              s,
-                              'dismiss',
-                              'Dismiss shortage?',
-                              'Mark this shortage as a mistake or duplicate entry.',
-                              'Dismiss',
-                            )
-                          }
-                        />
-                      </View>
+                      {canWriteOffShortage ? (
+                        <View style={styles.row}>
+                          <Button
+                            title="Mark counted"
+                            variant="outline"
+                            style={{ flex: 1 }}
+                            loading={busyId === s.id}
+                            onPress={() =>
+                              confirmResolve(
+                                s,
+                                'mark_counted',
+                                'Mark counted?',
+                                'Close this shortage after verifying physical stock (without deducting extra qty).',
+                                'Mark counted',
+                              )
+                            }
+                          />
+                          <Button
+                            title="Dismiss"
+                            variant="outline"
+                            color={colors.muted}
+                            style={{ flex: 1 }}
+                            loading={busyId === s.id}
+                            onPress={() =>
+                              confirmResolve(
+                                s,
+                                'dismiss',
+                                'Dismiss shortage?',
+                                'Mark this shortage as a mistake or duplicate entry.',
+                                'Dismiss',
+                              )
+                            }
+                          />
+                        </View>
+                      ) : (
+                        <Text style={styles.muted}>
+                          Team Leader or Oversee verification is required to mark counted or dismiss shortages.
+                        </Text>
+                      )}
                     </View>
                   )}
                 </>

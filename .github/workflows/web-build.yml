@@ -1,6 +1,7 @@
-# Builds the Stock Overseee static Web bundle (SPA), uploads it as a GitHub Actions
-# artifact & pre-release zip (for Vercel / Netlify / local web:serve), and deploys to GitHub Pages.
-name: Web Build & Deploy
+# Builds the Stock Overseee static Web bundle (SPA) for Vercel,
+# packages a downloadable zip artifact & pre-release, and deploys to Vercel when secrets are present
+# (or lets Vercel's native GitHub integration build directly from vercel.json).
+name: Web Build & Vercel Deploy
 
 on:
   push:
@@ -13,6 +14,7 @@ on:
       - 'app.json'
       - 'app.config.js'
       - 'package.json'
+      - 'vercel.json'
       - 'scripts/web-cli.mjs'
       - '.github/workflows/web-build.yml'
   workflow_dispatch:
@@ -25,20 +27,14 @@ on:
         description: Override EXPO_PUBLIC_SUPABASE_KEY, the publishable anon key (empty uses repository variable)
         required: false
         type: string
-      publish_gh_pages:
-        description: Deploy to GitHub Pages
+      deploy_vercel:
+        description: Deploy to Vercel production via CLI (requires VERCEL_TOKEN/ORG_ID/PROJECT_ID secrets)
         required: false
         type: boolean
         default: true
-      base_url:
-        description: GitHub Pages path prefix (leave empty for /Stock-Overseee or '/' for custom domain)
-        required: false
-        type: string
 
 permissions:
   contents: write
-  pages: write
-  id-token: write
 
 concurrency:
   group: web-${{ github.ref }}
@@ -48,12 +44,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 25
-    outputs:
-      pages_enabled: ${{ steps.upload_pages.outcome == 'success' }}
     env:
       CI: '1'
       EXPO_PUBLIC_SUPABASE_URL: ${{ inputs.supabase_url || vars.EXPO_PUBLIC_SUPABASE_URL }}
       EXPO_PUBLIC_SUPABASE_KEY: ${{ inputs.supabase_key || vars.EXPO_PUBLIC_SUPABASE_KEY }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
     steps:
       - uses: actions/checkout@v4
 
@@ -87,7 +84,7 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Export root Web bundle (Vercel / Netlify / local serve)
+      - name: Export Web bundle for Vercel
         run: npm run web:build
 
       - name: Package Web zip
@@ -98,7 +95,7 @@ jobs:
           name: stock-overseee-web
           path: stock-overseee-web.zip
 
-      - name: Publish web release
+      - name: Publish web build release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: web-${{ github.run_number }}
@@ -106,51 +103,18 @@ jobs:
           target_commitish: ${{ github.sha }}
           prerelease: true
           body: |
-            Download **stock-overseee-web.zip** and serve via `npm run web:serve` or any static host (Vercel, Netlify, Cloudflare Pages, Nginx).
+            Vercel-ready root Web SPA (`vercel.json` + **stock-overseee-web.zip**).
             Built from `${{ github.ref_name }}` @ ${{ github.sha }}.
           files: stock-overseee-web.zip
 
-      - name: Setup GitHub Pages
-        id: pages
-        if: github.event_name == 'push' || inputs.publish_gh_pages != false
-        continue-on-error: true
-        uses: actions/configure-pages@v5
-        with:
-          enablement: true
-
-      - name: Build GitHub Pages subpath bundle
-        if: steps.pages.outcome == 'success'
+      - name: Deploy to Vercel Production (CLI)
+        if: inputs.deploy_vercel != false
         run: |
-          BASE_PATH="${{ inputs.base_url }}"
-          if [ -z "$BASE_PATH" ]; then
-            BASE_PATH="/${{ github.event.repository.name }}"
+          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            echo "::notice::VERCEL_TOKEN / VERCEL_ORG_ID / VERCEL_PROJECT_ID secrets are not set. Connect this repo directly in Vercel (vercel.json ready) or add those 3 Action secrets for CI deploy."
+            exit 0
           fi
-          if [ "$BASE_PATH" = "/" ]; then
-            npm run web:build -- --out dist-pages
-          else
-            npm run web:build -- --out dist-pages --base-url "$BASE_PATH"
-          fi
-
-      - name: Upload GitHub Pages artifact
-        id: upload_pages
-        if: steps.pages.outcome == 'success'
-        continue-on-error: true
-        uses: actions/upload-pages-artifact@v3
-        with:
-          path: dist-pages
-
-  deploy-pages:
-    if: needs.build.result == 'success' && needs.build.outputs.pages_enabled == 'true'
-    needs: build
-    continue-on-error: true
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Deploy to GitHub Pages
-        id: deployment
-        uses: actions/deploy-pages@v4
+          npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
+          URL=$(npx --yes vercel@latest deploy --prebuilt --prod --yes --token="$VERCEL_TOKEN")
+          echo "Deployed to Vercel: $URL"

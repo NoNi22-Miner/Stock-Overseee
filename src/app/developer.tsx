@@ -42,6 +42,8 @@ export default function DeveloperScreen() {
   const [codes, setCodes] = useState<DevCode[]>([]);
   const [teams, setTeams] = useState<DevTeam[]>([]);
   const [contact, setContact] = useState('');
+  const [signupPolicy, setSignupPolicy] = useState<'open' | 'invite' | 'closed'>('closed');
+  const [inviteCode, setInviteCode] = useState('');
   const [error, setError] = useState<string | null>(null);
 
   // code maker
@@ -54,12 +56,13 @@ export default function DeveloperScreen() {
 
   const load = useCallback(() => {
     setError(null);
-    Promise.all([dev.requests(), dev.codes(), dev.teams(), getContact()])
-      .then(([r, c, t, k]) => {
+    Promise.all([dev.requests(), dev.codes(), dev.teams(), getContact(), dev.signupPolicy().catch(() => 'closed' as const)])
+      .then(([r, c, t, k, sp]) => {
         setRequests(r);
         setCodes(c);
         setTeams(t);
         setContact(k);
+        setSignupPolicy(sp);
       })
       .catch((e) => setError((e as Error).message));
   }, []);
@@ -243,24 +246,70 @@ export default function DeveloperScreen() {
         ))}
 
       {tab === 'contact' && (
-        <Card style={{ gap: 10 }}>
-          <Text style={{ color: colors.text }}>
-            Shown on every team&apos;s Plans screen as &quot;To buy a code: …&quot;, e.g. your WhatsApp number.
-          </Text>
-          <TextInput
-            style={styles.input}
-            value={contact}
-            onChangeText={setContact}
-            placeholder="e.g. WhatsApp 08xx-xxxx-xxxx"
-            placeholderTextColor={colors.muted}
-            maxLength={200}
-          />
-          <Button
-            title="Save"
-            loading={busy === 'contact'}
-            onPress={() => run('contact', () => dev.setContact(contact))}
-          />
-        </Card>
+        <>
+          <Card style={{ gap: 10 }}>
+            <Text style={styles.title}>Workplace Signup Gate</Text>
+            <Text style={styles.muted}>
+              Controls whether strangers can self-register new teams from the login page. Closed is recommended for a
+              single-workplace deployment.
+            </Text>
+            <View style={styles.chipRow}>
+              {(
+                [
+                  ['closed', 'Closed (Workplace Only)'],
+                  ['invite', 'Invite Code'],
+                  ['open', 'Open Public'],
+                ] as const
+              ).map(([mode, label]) => (
+                <Chip
+                  key={mode}
+                  label={label}
+                  active={signupPolicy === mode}
+                  color={mode === 'closed' ? colors.in : mode === 'invite' ? colors.warn : colors.out}
+                  onPress={() => setSignupPolicy(mode)}
+                />
+              ))}
+            </View>
+            {signupPolicy === 'invite' && (
+              <Field
+                label="Company Invite Code (leave empty to keep current)"
+                value={inviteCode}
+                onChangeText={setInviteCode}
+                autoCapitalize="characters"
+                placeholder="e.g. PTMAJU2026"
+              />
+            )}
+            <Button
+              title="Save Signup Policy"
+              loading={busy === 'signupPolicy'}
+              onPress={() =>
+                run('signupPolicy', async () => {
+                  await dev.setSignupPolicy(signupPolicy, signupPolicy === 'invite' ? inviteCode : null);
+                  setInviteCode('');
+                })
+              }
+            />
+          </Card>
+
+          <Card style={{ gap: 10 }}>
+            <Text style={{ color: colors.text }}>
+              Shown on every team&apos;s Plans screen as &quot;To buy a code: …&quot;, e.g. your WhatsApp number.
+            </Text>
+            <TextInput
+              style={styles.input}
+              value={contact}
+              onChangeText={setContact}
+              placeholder="e.g. WhatsApp 08xx-xxxx-xxxx"
+              placeholderTextColor={colors.muted}
+              maxLength={200}
+            />
+            <Button
+              title="Save"
+              loading={busy === 'contact'}
+              onPress={() => run('contact', () => dev.setContact(contact))}
+            />
+          </Card>
+        </>
       )}
     </ScrollView>
   );

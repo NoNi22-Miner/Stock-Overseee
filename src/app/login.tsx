@@ -1,10 +1,10 @@
 import { Link } from 'expo-router';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Alert, KeyboardAvoidingView, Platform, ScrollView, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { BrandMark } from '../components/BrandMark';
 import { Button, Field, styles, Text } from '../components/ui';
-import { resolveLogin } from '../lib/api';
+import { getSignupPolicy, resolveLogin, type SignupPolicy } from '../lib/api';
 import { useBrand } from '../lib/brand';
 import { supabase } from '../lib/supabase';
 import { colors, fs } from '../lib/theme';
@@ -15,8 +15,21 @@ export default function Login() {
   const [password, setPassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [signupPolicy, setSignupPolicy] = useState<SignupPolicy>('closed');
   // The company look of the last team on this phone.
   const { theme, companyName } = useBrand();
+
+  useEffect(() => {
+    let active = true;
+    getSignupPolicy()
+      .then((policy) => {
+        if (active) setSignupPolicy(policy);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   async function signIn() {
     setBusy(true);
@@ -102,9 +115,11 @@ export default function Login() {
 
           <View style={{ alignItems: 'center', gap: 6, marginTop: 8 }}>
             <Text style={styles.muted}>Team members: ask your Team Leader for a UserID.</Text>
-            <Link href="/signup" style={{ color: colors.primary, fontWeight: '700', fontSize: fs(15), padding: 6 }}>
-              New Team Leader? Sign up with email
-            </Link>
+            {signupPolicy !== 'closed' && (
+              <Link href="/signup" style={{ color: colors.primary, fontWeight: '700', fontSize: fs(15), padding: 6 }}>
+                New Team Leader? Sign up with email
+              </Link>
+            )}
           </View>
         </ScrollView>
       </KeyboardAvoidingView>

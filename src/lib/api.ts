@@ -403,8 +403,26 @@ export async function resolveLogin(identifier: string): Promise<string> {
   return data as string;
 }
 
-export async function createTeam(teamName: string, displayName: string): Promise<string> {
-  const { data, error } = await supabase.rpc('create_team', { p_team_name: teamName, p_display_name: displayName });
+export type SignupPolicy = 'open' | 'invite' | 'closed';
+
+/** Workplace signup mode enforced by Postgres (`open`, `invite`, or `closed`). */
+export async function getSignupPolicy(): Promise<SignupPolicy> {
+  try {
+    const { data, error } = await supabase.rpc('signup_policy');
+    if (error) return 'closed';
+    if (data === 'open' || data === 'invite' || data === 'closed') return data;
+    return 'closed';
+  } catch {
+    return 'closed';
+  }
+}
+
+export async function createTeam(teamName: string, displayName: string, inviteCode?: string | null): Promise<string> {
+  const { data, error } = await supabase.rpc('create_team', {
+    p_team_name: teamName,
+    p_display_name: displayName,
+    p_invite_code: inviteCode?.trim() || null,
+  });
   if (error) throw new Error(error.message);
   return data as string;
 }
