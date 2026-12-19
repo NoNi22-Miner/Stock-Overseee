@@ -149,6 +149,11 @@ export default function MoreScreen() {
           />
         )}
         <Button
+          title="Daily Journal & Drive Photos"
+          variant="outline"
+          onPress={() => router.push('/journal')}
+        />
+        <Button
           title="Import & Export Data (CSO)"
           variant="outline"
           onPress={() => router.push('/export')}

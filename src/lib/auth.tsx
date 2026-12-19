@@ -2,6 +2,7 @@ import type { Session } from '@supabase/supabase-js';
 import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react';
 import { AppState } from 'react-native';
 import { deviceGateFrom, registerDevice } from './device';
+import { setDriveQueueUser } from './driveSync';
 import { cacheGet, cacheSet, isNetworkError, setOfflineScope } from './offline';
 import { FREE_INFO, getPlanInfo, type PlanInfo } from './plan';
 import { registerForPush, unregisterPush, watchPushToken } from './push';
@@ -86,6 +87,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const reloadProfile = useCallback(async () => {
     setOfflineScope(userId);
+    setDriveQueueUser(userId);
     if (!userId) {
       setProfile(null);
       return;

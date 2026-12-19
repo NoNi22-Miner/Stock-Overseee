@@ -113,6 +113,9 @@ export type QueuedScan = {
   doc_type?: string | null;
   doc_number?: string | null;
   doc_at?: string | null;
+  journal_code?: string | null;
+  container_number?: string | null;
+  customer_name?: string | null;
   scanned_at: string;
   status: 'pending' | 'failed';
   error?: string;
@@ -120,7 +123,13 @@ export type QueuedScan = {
 
 let queueCache: QueuedScan[] | null = null;
 const queueListeners = new Set<(q: QueuedScan[]) => void>();
+const syncCallbacks = new Set<() => void>();
 const queueKey = () => `queue:${scope}`;
+
+export function onQueueSync(cb: () => void): () => void {
+  syncCallbacks.add(cb);
+  return () => syncCallbacks.delete(cb);
+}
 
 async function loadQueue(): Promise<QueuedScan[]> {
   if (queueCache) return queueCache;
@@ -167,9 +176,9 @@ export function newClientId() {
   });
 }
 
-async function send(s: QueuedScan) {
+async function send(s: QueuedScan): Promise<{ movementId: number | null; transferId: string | null }> {
   if (s.pick_grade) {
-    const { error } = await supabase.rpc('record_graded_movement', {
+    const { data, error } = await supabase.rpc('record_graded_movement', {
       p_client_id: s.client_id,
       p_scanned_at: s.scanned_at,
       p_kind: s.kind,
@@ -182,11 +191,15 @@ async function send(s: QueuedScan) {
       p_doc_type: s.doc_type ?? null,
       p_doc_number: s.doc_number ?? null,
       p_doc_at: s.doc_at ?? s.scanned_at,
+      p_journal_code: s.journal_code ?? null,
+      p_container_number: s.container_number ?? null,
+      p_customer_name: s.customer_name ?? null,
     });
     if (error) throw new Error(error.message);
-    return;
+    const row = (data ?? {}) as { id?: number | null; transfer_id?: string | null };
+    return { movementId: row.id ?? null, transferId: row.transfer_id ?? null };
   }
-  const { error } = await supabase.rpc('record_movement_sync', {
+  const { data, error } = await supabase.rpc('record_movement_sync', {
     p_client_id: s.client_id,
     p_scanned_at: s.scanned_at,
     p_kind: s.kind,
@@ -198,13 +211,18 @@ async function send(s: QueuedScan) {
     p_doc_type: s.doc_type ?? null,
     p_doc_number: s.doc_number ?? null,
     p_doc_at: s.doc_at ?? s.scanned_at,
+    p_journal_code: s.journal_code ?? null,
+    p_container_number: s.container_number ?? null,
+    p_customer_name: s.customer_name ?? null,
   });
   if (error) throw new Error(error.message);
+  const row = (data ?? {}) as { id?: number | null; transfer_id?: string | null };
+  return { movementId: row.id ?? null, transferId: row.transfer_id ?? null };
 }
 
 /**
  * Record an In / Out / Transfer. Online it is sent at once; offline (or if the connection drops)
- * it is queued. Returns whether it was queued.
+ * it is queued. Returns whether it was queued plus movementId when sent live.
  */
 export async function submitScan(
   scan: Omit<QueuedScan, 'client_id' | 'scanned_at' | 'status'> & { scanned_at?: string },
@@ -217,14 +235,14 @@ export async function submitScan(
   };
   if (online) {
     try {
-      await send(item);
-      return { queued: false };
+      const sent = await send(item);
+      return { queued: false, clientId: item.client_id, movementId: sent.movementId, transferId: sent.transferId };
     } catch (e) {
       if (!isNetworkError(e)) throw e; // a real problem (e.g. not enough stock): tell the user now
     }
   }
   await saveQueue([...(await loadQueue()), item]);
-  return { queued: true };
+  return { queued: true, clientId: item.client_id, movementId: null, transferId: null };
 }
 
 let syncing: Promise<{ synced: number; failed: number }> | null = null;
@@ -253,6 +271,11 @@ export function syncQueue() {
       }
     }
     await syncSpellings().catch(() => {});
+    syncCallbacks.forEach((cb) => {
+      try {
+        cb();
+      } catch {}
+    });
     return { synced, failed };
   })().finally(() => {
     syncing = null;

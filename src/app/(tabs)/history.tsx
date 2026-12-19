@@ -59,6 +59,9 @@ export default function HistoryScreen() {
         m.barcode,
         m.doc_type ?? '',
         m.doc_number ?? '',
+        m.journal_code ?? '',
+        m.container_number ?? '',
+        m.customer_name ?? '',
         m.note ?? '',
         m.actor_name ?? '',
         m.from_code ?? '',
@@ -76,12 +79,13 @@ export default function HistoryScreen() {
         <View style={styles.row}>
           <TextInput
             style={[styles.input, { flex: 1 }]}
-            placeholder="Search DO / TGO / OTC number, item, staff…"
+            placeholder="Search DO / DJ / container / item…"
             placeholderTextColor={colors.muted}
             value={search}
             onChangeText={setSearch}
           />
-          <Button title="CSO Extract" variant="outline" onPress={() => router.push('/export')} />
+          <Button title="Journal" variant="outline" onPress={() => router.push('/journal')} />
+          <Button title="CSO" variant="outline" onPress={() => router.push('/export')} />
         </View>
         <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
           <Chip label="All Loc" active={!locationId} onPress={() => setLocationId(null)} />

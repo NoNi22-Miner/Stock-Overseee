@@ -1,7 +1,7 @@
 import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import { Pressable, RefreshControl, ScrollView, View, type LayoutChangeEvent } from 'react-native';
-import { compact, DailyColumns, RankedBars, StatTile, chart } from '../../components/charts';
+import { compact, DailyColumns, MovementTrendChart, RankedBars, StatTile, chart } from '../../components/charts';
 import { Card, Chip, styles, Text } from '../../components/ui';
 import {
   byCategory,
@@ -9,11 +9,14 @@ import {
   type CategoryFilter,
   leastMoving,
   loadMonthStats,
+  loadMovementTrends,
   metricValue,
   mostMoving,
   movedItems,
   type Metric,
   type MonthStats,
+  type MovementTrendsResult,
+  type TrendWindow,
 } from '../../lib/stats';
 import { colors, fs, layout, themed, type HomeKey } from '../../lib/theme';
 
@@ -39,6 +42,9 @@ export default function HomeScreen() {
   const [metric, setMetric] = useState<Metric>('qty');
   const [category, setCategory] = useState<CategoryFilter>(null);
   const [stats, setStats] = useState<MonthStats | null>(null);
+  const [trendWindow, setTrendWindow] = useState<TrendWindow>('30d');
+  const [trendLocationId, setTrendLocationId] = useState<string | null>(null);
+  const [trends, setTrends] = useState<MovementTrendsResult | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [width, setWidth] = useState(0);
@@ -47,13 +53,23 @@ export default function HomeScreen() {
     setLoading(true);
     setError(null);
     try {
-      setStats(await loadMonthStats(ym.y, ym.m));
+      const [monthRes, trendRes] = await Promise.all([
+        loadMonthStats(ym.y, ym.m),
+        loadMovementTrends({
+          window: trendWindow,
+          year: ym.y,
+          month: ym.m,
+          locationId: trendLocationId,
+        }),
+      ]);
+      setStats(monthRes);
+      setTrends(trendRes);
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setLoading(false);
     }
-  }, [ym]);
+  }, [ym, trendWindow, trendLocationId]);
 
   useFocusEffect(
     useCallback(() => {
@@ -172,11 +188,55 @@ export default function HomeScreen() {
       case 'daily':
         return (
           <View key={key} style={{ gap: 12 }}>
-            <Text style={[styles.title, { marginTop: 8 }]}>Daily movement</Text>
+            <Text style={[styles.title, { marginTop: 8 }]}>Graph Movement</Text>
+            {trends && (
+              <Card style={{ gap: 10 }}>
+                <View style={[styles.row, { justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }]}>
+                  <View style={{ flex: 1, minWidth: 180 }}>
+                    <Text style={styles.title}>IN / OUT / TRANSFER / ADJUST Trends</Text>
+                    <Text style={styles.muted}>
+                      {trendWindow === '7d'
+                        ? 'Last 7 days'
+                        : trendWindow === '30d'
+                          ? 'Last 30 days'
+                          : `${MONTHS_LONG[ym.m]} ${ym.y}`}{' '}
+                      ({metric === 'qty' ? 'quantity' : 'movement count'})
+                    </Text>
+                  </View>
+                  <View style={styles.chipRow}>
+                    <Chip label="7D" active={trendWindow === '7d'} onPress={() => setTrendWindow('7d')} />
+                    <Chip label="30D" active={trendWindow === '30d'} onPress={() => setTrendWindow('30d')} />
+                    <Chip label="Month" active={trendWindow === 'month'} onPress={() => setTrendWindow('month')} />
+                  </View>
+                </View>
+
+                {trends.locations.length > 0 && (
+                  <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
+                    <Chip
+                      label="All Locations"
+                      active={trendLocationId === null}
+                      onPress={() => setTrendLocationId(null)}
+                    />
+                    {trends.locations.map((loc) => (
+                      <Chip
+                        key={loc.id}
+                        label={loc.code}
+                        active={trendLocationId === loc.id}
+                        onPress={() => setTrendLocationId(trendLocationId === loc.id ? null : loc.id)}
+                      />
+                    ))}
+                  </ScrollView>
+                )}
+
+                <MovementTrendChart days={trends.days} metric={metric} height={148} />
+              </Card>
+            )}
             <Card style={{ gap: 4 }}>
-              <Text style={styles.title}>{categoryName ? `All ${categoryName} items` : 'All items'}</Text>
-              <Text style={styles.muted}>Number of movements per day</Text>
-              <DailyColumns days={scoped.allDays} metric="times" monthLabel={dayLabel} height={120} />
+              <Text style={styles.title}>
+                {categoryName ? `Category activity · ${categoryName}` : 'All items activity count'}
+              </Text>
+              <Text style={styles.muted}>Number of movements per day ({MONTHS_LONG[ym.m]})</Text>
+              <DailyColumns days={scoped.allDays} metric="times" monthLabel={dayLabel} height={110} />
             </Card>
           </View>
         );
@@ -238,13 +298,14 @@ export default function HomeScreen() {
         {metric === 'qty'
           ? 'Ranked by quantity moved (in + out + transfer) this month.'
           : 'Ranked by how many times an item moved this month.'}{' '}
-        Stock counts (Adjust) are not counted.
+        Stock counts (Adjust) are tracked in Graph Movement above.
       </Text>
 
       {error && <Text style={{ color: colors.out }}>{error}</Text>}
 
       <View style={styles.chipRow}>
         <Chip label="Quick Scan" active={false} color={colors.primary} onPress={() => router.push('/(tabs)/scan')} />
+        <Chip label="Daily Journal" active={false} color={colors.primary} onPress={() => router.push('/journal')} />
         <Chip label="Extract CSO" active={false} color={colors.primary} onPress={() => router.push('/export')} />
         <Chip label="Import / Opname" active={false} onPress={() => router.push('/import')} />
         <Chip label="Consolidation" active={false} color={colors.warn} onPress={() => router.push('/shortages')} />

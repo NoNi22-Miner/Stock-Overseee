@@ -14,9 +14,13 @@ import { BarcodeScanner } from '../../components/BarcodeScanner';
 import { ItemPicker } from '../../components/ItemPicker';
 import { KeyboardScrollView } from '../../components/KeyboardView';
 import { LocationPicker } from '../../components/LocationPicker';
+import { ProofPhotoPicker, type ProofPhotoDraft } from '../../components/ProofPhotoPicker';
 import { isRepeatable, RecentMoves, type RecentFilter } from '../../components/RecentMoves';
 import { Button, Card, Chip, Field, styles, Text } from '../../components/ui';
+import { categoryForMovementKind, submitProofPhoto } from '../../lib/driveSync';
 import { pickAndReadImageFile, type PickedImageResult } from '../../lib/imageRead';
+import { formatPhotoCode, type JournalDirection } from '../../lib/journalCode';
+import { allocateStockJournalCode } from '../../lib/journalSeq';
 import { stripWebNote } from '../../lib/webNote';
 import {
   formatQty,
@@ -187,10 +191,13 @@ export default function ScanScreen() {
   const [cart, setCart] = useState<CartLine[]>([]);
   const [lineErrors, setLineErrors] = useState<Map<string, string>>(new Map());
 
-  // Layer 3: Document Data (Date, Time, Number, Note) ------------------------------------
+  // Layer 3: Document Data (Date, Time, Number, Customer/Container, Proof Photos, Note) --
   const [docDate, setDocDate] = useState(() => formatLocalDate());
   const [docTime, setDocTime] = useState(() => formatLocalTime());
   const [docNumber, setDocNumber] = useState('');
+  const [customerName, setCustomerName] = useState('');
+  const [containerNumber, setContainerNumber] = useState('');
+  const [proofPhotos, setProofPhotos] = useState<ProofPhotoDraft[]>([]);
   const [note, setNote] = useState('');
 
   // Feedback & layout --------------------------------------------------------------------
@@ -640,11 +647,32 @@ export default function ScanScreen() {
     setBusy(true);
     const cleanDocType = docType.trim().toUpperCase() || null;
     const cleanDocNum = docNumber.trim() || null;
+    const cleanCustomer = customerName.trim() || null;
+    const cleanContainer = containerNumber.trim() || null;
     const docTag = cleanDocNum ? `${cleanDocType ?? ''} ${cleanDocNum}`.trim() : cleanDocType;
+
+    let batchJournalCode = '';
+    if (profile?.id) {
+      try {
+        const alloc = await allocateStockJournalCode({
+          userId: profile.id,
+          profile,
+          date: parsedDocAtIso,
+        });
+        batchJournalCode = alloc.journalCode;
+      } catch {
+        batchJournalCode = '';
+      }
+    }
 
     const okTexts: string[] = [];
     const failedKeys = new Map<string, string>();
     let madeNewVersion = false;
+    let firstMovementId: number | null = null;
+    let firstTransferId: string | null = null;
+    let firstItemSummary = '';
+    let firstQty = 0;
+    let firstUnit = '';
 
     for (const job of validation.jobs) {
       const p = job.line.product;
@@ -656,7 +684,7 @@ export default function ScanScreen() {
 
       try {
         if (isAdjust) {
-          await recordAdjustment({
+          const adjRes = await recordAdjustment({
             productId: showGrades ? p.id : (v?.id ?? p.id),
             locationId: fromId!,
             newQty: job.qty,
@@ -665,10 +693,19 @@ export default function ScanScreen() {
             docType: cleanDocType,
             docNumber: cleanDocNum,
             docAt: parsedDocAtIso,
+            journalCode: batchJournalCode || null,
+            containerNumber: cleanContainer,
+            customerName: cleanCustomer,
           });
+          if (firstMovementId == null && adjRes.id != null) firstMovementId = adjRes.id;
+          if (!firstItemSummary) {
+            firstItemSummary = itemName;
+            firstQty = job.qty;
+            firstUnit = p.unit;
+          }
           okTexts.push(`${itemName}: ${formatQty(job.have)} → ${formatQty(job.qty)} ${p.unit}`);
         } else {
-          const { queued } = await submitScan({
+          const sent = await submitScan({
             kind: mode,
             product_id: showGrades ? p.id : (v?.id ?? p.id),
             product_name: itemName,
@@ -683,12 +720,22 @@ export default function ScanScreen() {
             doc_type: cleanDocType,
             doc_number: cleanDocNum,
             doc_at: parsedDocAtIso,
+            journal_code: batchJournalCode || null,
+            container_number: cleanContainer,
+            customer_name: cleanCustomer,
             scanned_at: parsedDocAtIso,
           });
+          if (firstMovementId == null && sent.movementId != null) firstMovementId = sent.movementId;
+          if (firstTransferId == null && sent.transferId != null) firstTransferId = sent.transferId;
+          if (!firstItemSummary) {
+            firstItemSummary = itemName;
+            firstQty = job.qty;
+            firstUnit = p.unit;
+          }
           const shortInfo =
             job.missing > 0 ? ` (missing ${formatQty(job.missing)} logged to Consolidation)` : '';
           okTexts.push(
-            `${itemName}: ${formatQty(job.qty)} ${p.unit}${queued ? ' [queued offline]' : ''}${shortInfo}`,
+            `${itemName}: ${formatQty(job.qty)} ${p.unit}${sent.queued ? ' [queued offline]' : ''}${shortInfo}`,
           );
         }
       } catch (e) {
@@ -696,15 +743,58 @@ export default function ScanScreen() {
       }
     }
 
+    // Attach optional Proof Photos non-blocking into Drive + drive_media when at least 1 stock line succeeded (or only proof attached)
+    const driveNotes: string[] = [];
+    if (proofPhotos.length > 0 && okTexts.length > 0 && batchJournalCode) {
+      const cat = categoryForMovementKind(mode);
+      const dir: JournalDirection = mode;
+      const locId = usesFrom ? fromId : toId;
+      for (let i = 0; i < proofPhotos.length; i++) {
+        const ph = proofPhotos[i];
+        const photoCode = formatPhotoCode(batchJournalCode, i + 1);
+        try {
+          const res = await submitProofPhoto({
+            uri: ph.uri,
+            locationId: locId ?? null,
+            journalCode: batchJournalCode,
+            photoCode,
+            index: i + 1,
+            category: cat,
+            direction: dir,
+            phase: 'doc',
+            customerName: cleanCustomer,
+            containerNumber: cleanContainer,
+            itemName: firstItemSummary || cleanDocType || 'Scan Proof',
+            qty: validation.jobs.length === 1 ? firstQty : null,
+            unit: validation.jobs.length === 1 ? firstUnit : null,
+            movementId: firstMovementId,
+            transferId: firstTransferId,
+            docType: cleanDocType,
+            docNumber: cleanDocNum,
+            capturedAt: ph.capturedAt,
+            note: note.trim() || null,
+          });
+          driveNotes.push(`${photoCode} (${res.status})`);
+        } catch {
+          driveNotes.push(`${photoCode} (queued)`);
+        }
+      }
+    }
+
     setBusy(false);
 
     if (failedKeys.size === 0) {
+      const extraTag = [docTag, batchJournalCode].filter(Boolean).join(' · ');
+      const photoSummary = driveNotes.length ? `\nProof photos: ${driveNotes.join(', ')}` : '';
       setMessage({
         ok: true,
-        text: `Saved${docTag ? ` [${docTag}]` : ''} · ${docDate} ${docTime}:\n${okTexts.join('\n')}`,
+        text: `Saved${extraTag ? ` [${extraTag}]` : ''} · ${docDate} ${docTime}:\n${okTexts.join('\n')}${photoSummary}`,
       });
       setCart([]);
       setDocNumber('');
+      setCustomerName('');
+      setContainerNumber('');
+      setProofPhotos([]);
       setNote('');
       setCode('');
       setLookedUp(null);
@@ -1448,6 +1538,28 @@ export default function ScanScreen() {
               <View style={styles.row}>
                 <View style={{ flex: 1 }}>
                   <Field
+                    label="Customer / Supplier (optional)"
+                    value={customerName}
+                    onChangeText={setCustomerName}
+                    placeholder="e.g. PT Maju"
+                    maxLength={80}
+                  />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Field
+                    label="Container No. (optional)"
+                    value={containerNumber}
+                    onChangeText={setContainerNumber}
+                    autoCapitalize="characters"
+                    placeholder="MSKU1234567"
+                    maxLength={40}
+                  />
+                </View>
+              </View>
+
+              <View style={styles.row}>
+                <View style={{ flex: 1 }}>
+                  <Field
                     label="Date (YYYY-MM-DD)"
                     value={docDate}
                     onChangeText={setDocDate}
@@ -1476,9 +1588,17 @@ export default function ScanScreen() {
                 label={anySpecialGrade ? 'Note / Remark (non-standard grade)' : 'Note / Remark (optional)'}
                 value={note}
                 onChangeText={setNote}
-                placeholder={anySpecialGrade ? 'Reason for non-standard grade, customer, truck…' : 'Customer, truck plate, or note…'}
+                placeholder={anySpecialGrade ? 'Reason for non-standard grade, customer, truck…' : 'Truck plate or remarks…'}
                 maxLength={400}
               />
+
+              <ProofPhotoPicker
+                photos={proofPhotos}
+                onChange={setProofPhotos}
+                title="Proof Photo / SJ Scan (optional)"
+                subtitle={`Routes automatically to Owner Drive ${mode === 'IN' ? 'Input/' : 'Output/'} with searchable Photo Code`}
+              />
+
               {Platform.OS === 'web' && (
                 <Text style={{ color: colors.primary, fontWeight: '600' }}>
                   Web / PC Mode · Does not consume mobile device slot · Saved entries auto-tag &quot;Updated with WEB&quot;.
@@ -1523,6 +1643,16 @@ export default function ScanScreen() {
               <View style={localStyles.metaBox}>
                 <Text style={{ color: colors.text, fontWeight: '700' }}>Route: {routeLabel}</Text>
                 <Text style={styles.muted}>Document Date/Time: {docDate} {docTime}</Text>
+                {!!(customerName.trim() || containerNumber.trim()) && (
+                  <Text style={styles.muted}>
+                    Customer / Container: {[customerName.trim(), containerNumber.trim() ? `[${containerNumber.trim()}]` : ''].filter(Boolean).join(' ')}
+                  </Text>
+                )}
+                {proofPhotos.length > 0 && (
+                  <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                    Proof Photos Attached: {proofPhotos.length} → Owner Drive ({mode === 'IN' ? 'Input' : 'Output'})
+                  </Text>
+                )}
                 {!!note.trim() && <Text style={styles.muted}>Note: {note.trim()}</Text>}
                 {Platform.OS === 'web' && (
                   <Text style={{ color: colors.primary, fontWeight: '600' }}>

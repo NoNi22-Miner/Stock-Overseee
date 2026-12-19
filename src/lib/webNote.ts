@@ -13,12 +13,17 @@ export function stripWebNote(note?: string | null): string {
     .trim();
 }
 
+/** Checks whether a note carries the `Updated with WEB` audit tag. */
+export function hasWebNote(note?: string | null): boolean {
+  return /\bupdated with web\b/i.test(note ?? '');
+}
+
 /**
  * Appends `Updated with WEB` without duplicating if already present.
  */
 export function appendWebNote(note?: string | null): string {
   const clean = (note ?? '').trim();
   if (!clean) return WEB_UPDATE_NOTE_TAG;
-  if (/\bupdated with web\b/i.test(clean)) return clean;
+  if (hasWebNote(clean)) return clean;
   return `${clean} · ${WEB_UPDATE_NOTE_TAG}`;
 }

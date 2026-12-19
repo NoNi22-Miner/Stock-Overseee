@@ -8,6 +8,7 @@ import { Button, Card, Chip, Field, styles, Text } from '../components/ui';
 import {
   formatQty,
   getMyTeam,
+  listAllDailyJournal,
   listAllHistory,
   listAllShortages,
   listAllTransfers,
@@ -21,7 +22,15 @@ import { buildCsv, formatLocalDate, localDateRangeToIso } from '../lib/docTime';
 import { can } from '../lib/roles';
 import { useRecognition } from '../lib/recognition';
 import { colors, fs } from '../lib/theme';
-import type { Location, MovementRow, Product, StockRow, StockShortageRow, Transfer } from '../lib/types';
+import type {
+  DailyJournalRow,
+  Location,
+  MovementRow,
+  Product,
+  StockRow,
+  StockShortageRow,
+  Transfer,
+} from '../lib/types';
 import { writeXlsx } from '../lib/xlsx';
 
 type Preset = 'today' | '7d' | '30d' | 'all' | 'custom';
@@ -54,7 +63,7 @@ const CSV_MIME = 'text/csv';
 
 /**
  * Full CSO Data Extract hub:
- * - Exports multi-sheet Audit Workbook (.xlsx: Summary, Stock On Hand, Movements, Consolidation, Transfers, Catalog Opname)
+ * - Exports multi-sheet Audit Workbook (.xlsx: Summary, Stock On Hand, Movements, Consolidation, Transfers, Catalog Opname, Daily Journal)
  * - Or single-table XLSX / CSV files ready for CSO reconciliation & Excel review.
  */
 export default function ExportScreen() {
@@ -68,6 +77,7 @@ export default function ExportScreen() {
   const [toDate, setToDate] = useState(() => formatLocalDate());
   const [locationId, setLocationId] = useState<string | null>(null);
   const [docTypeFilter, setDocTypeFilter] = useState<string | null>(null);
+  const [includeJournal, setIncludeJournal] = useState(true);
 
   const [teamName, setTeamName] = useState('Stock Oversee');
   const [locations, setLocations] = useState<Location[]>([]);
@@ -76,6 +86,7 @@ export default function ExportScreen() {
   const [movements, setMovements] = useState<MovementRow[]>([]);
   const [shortages, setShortages] = useState<StockShortageRow[]>([]);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
+  const [journalRows, setJournalRows] = useState<DailyJournalRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -99,7 +110,7 @@ export default function ExportScreen() {
     setLoading(true);
     setError(null);
     try {
-      const [team, locs, prods, st, moves, sh, tr] = await Promise.all([
+      const [team, locs, prods, st, moves, sh, tr, dj] = await Promise.all([
         getMyTeam().catch(() => null),
         listLocations(true),
         listProducts(),
@@ -112,6 +123,11 @@ export default function ExportScreen() {
         }),
         listAllShortages({ fromIso: bounds.fromIso, toIso: bounds.toIso }),
         listAllTransfers({ fromIso: bounds.fromIso, toIso: bounds.toIso }),
+        listAllDailyJournal({
+          locationId,
+          fromIso: bounds.fromIso,
+          toIso: bounds.toIso,
+        }),
       ]);
       if (team?.name) setTeamName(team.name);
       const accessible = locs.filter((l) => canUseLoc(l.id));
@@ -123,6 +139,7 @@ export default function ExportScreen() {
       setTransfers(
         locationId ? tr.filter((t) => t.from_location_id === locationId || t.to_location_id === locationId) : tr,
       );
+      setJournalRows(dj);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -168,8 +185,23 @@ export default function ExportScreen() {
       movements,
       shortages,
       transfers,
+      journalRows: includeJournal ? journalRows : undefined,
     }),
-    [teamName, preset, fromDate, toDate, chosenLocation, locations, products, stock, movements, shortages, transfers],
+    [
+      teamName,
+      preset,
+      fromDate,
+      toDate,
+      chosenLocation,
+      locations,
+      products,
+      stock,
+      movements,
+      shortages,
+      transfers,
+      includeJournal,
+      journalRows,
+    ],
   );
 
   const openShortageList = shortages.filter((s) => s.status === 'open');
@@ -332,6 +364,15 @@ export default function ExportScreen() {
             warn={openShortageList.length > 0}
           />
           <StatPill label="Transfers" value={String(transfers.length)} />
+          <StatPill label="Daily Journal" value={String(journalRows.length)} />
+        </View>
+        <View style={styles.chipRow}>
+          <Chip
+            label={includeJournal ? '✓ Include Daily Journal Tab' : 'Include Daily Journal Tab'}
+            active={includeJournal}
+            color={colors.primary}
+            onPress={() => setIncludeJournal((v) => !v)}
+          />
         </View>
         <Button
           title="Extract Full CSO Workbook (.xlsx)"
@@ -340,13 +381,53 @@ export default function ExportScreen() {
           disabled={loading || !!bounds.error || (busyKey !== null && busyKey !== 'full')}
         />
         <Text style={styles.muted}>
-          Includes 6 tabs in 1 Excel file: Summary, Stock On Hand, Movements (with DO/TGO/OTC & timestamps),
-          Consolidation, Transfers, and Opname-ready Catalog.
+          Includes Summary, Stock On Hand, Movements (with DO/TGO/OTC & timestamps), Consolidation, Transfers,
+          Opname-ready Catalog{includeJournal ? ', and Daily Journal (with Photo Codes & Drive links)' : ''}.
         </Text>
       </Card>
 
       <Card style={{ gap: 10 }}>
         <Text style={styles.title}>Single-Sheet Extracts</Text>
+        <ExtractRow
+          title="Daily Journal Report"
+          subtitle={`${journalRows.length} entries with Photo Codes & Drive Photo Links`}
+          busy={busyKey}
+          k="journal"
+          onXlsx={() =>
+            runExport('journal-x', async () => {
+              const rows = buildCsoSheets({ ...extractInput, journalRows }).find((s) => s.name === 'Daily Journal')?.rows;
+              if (!rows?.length) {
+                Alert.alert('Nothing to export', 'No Daily Journal entries in this range.');
+                return;
+              }
+              const stamp = formatLocalDate();
+              const locSuffix = chosenLocation ? `-${chosenLocation.code}` : '';
+              await deliverFile(
+                `Daily-Journal${locSuffix}-${stamp}.xlsx`,
+                writeXlsx(rows, 'Daily Journal'),
+                XLSX_MIME,
+                'Export Daily Journal Excel',
+              );
+            })
+          }
+          onCsv={() =>
+            runExport('journal-c', async () => {
+              const rows = buildCsoSheets({ ...extractInput, journalRows }).find((s) => s.name === 'Daily Journal')?.rows;
+              if (!rows?.length) {
+                Alert.alert('Nothing to export', 'No Daily Journal entries in this range.');
+                return;
+              }
+              const stamp = formatLocalDate();
+              const locSuffix = chosenLocation ? `-${chosenLocation.code}` : '';
+              await deliverFile(
+                `Daily-Journal${locSuffix}-${stamp}.csv`,
+                buildCsv(rows),
+                CSV_MIME,
+                'Export Daily Journal CSV',
+              );
+            })
+          }
+        />
         <ExtractRow
           title="Movements Ledger"
           subtitle={`${movements.length} moves with Doc Type, Number & Timestamp`}

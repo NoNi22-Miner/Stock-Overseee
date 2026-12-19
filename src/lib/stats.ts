@@ -1,6 +1,6 @@
-import { listCategories, listProducts, lowStockByProduct } from './api';
+import { listCategories, listLocations, listMovementTrends, listProducts, lowStockByProduct } from './api';
 import { supabase } from './supabase';
-import type { Category, Product } from './types';
+import type { Category, DailyMovementTrend, Location, Product } from './types';
 
 /** What "moving" is measured in: quantity moved, or number of movements. */
 export type Metric = 'qty' | 'times';
@@ -179,3 +179,108 @@ export function movedItems(stats: MonthStats, metric: Metric) {
 }
 
 export { value as metricValue };
+
+export type TrendWindow = '7d' | '30d' | 'month';
+
+export type MovementTrendsResult = {
+  days: DailyMovementTrend[];
+  locations: Location[];
+  totals: {
+    inQty: number;
+    outQty: number;
+    transferQty: number;
+    adjustQty: number;
+    inMoves: number;
+    outMoves: number;
+    transferMoves: number;
+    adjustMoves: number;
+    totalMoves: number;
+  };
+};
+
+function toLocalYmd(d: Date): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+export async function loadMovementTrends(opts: {
+  window: TrendWindow;
+  year?: number;
+  month?: number;
+  locationId?: string | null;
+}): Promise<MovementTrendsResult> {
+  const now = new Date();
+  let start: Date;
+  let endExclusive: Date;
+  if (opts.window === 'month') {
+    const y = opts.year ?? now.getFullYear();
+    const m = opts.month ?? now.getMonth();
+    start = new Date(y, m, 1, 0, 0, 0, 0);
+    endExclusive = new Date(y, m + 1, 1, 0, 0, 0, 0);
+  } else {
+    const span = opts.window === '7d' ? 7 : 30;
+    endExclusive = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+    start = new Date(now.getFullYear(), now.getMonth(), now.getDate() - (span - 1), 0, 0, 0, 0);
+  }
+
+  const [rawRows, locations] = await Promise.all([
+    listMovementTrends({
+      fromIso: start.toISOString(),
+      toIso: endExclusive.toISOString(),
+      tz: deviceTimeZone(),
+      locationId: opts.locationId ?? null,
+    }),
+    listLocations(true),
+  ]);
+
+  const byDay = new Map<string, DailyMovementTrend>();
+  for (const r of rawRows) byDay.set(r.day, r);
+
+  const days: DailyMovementTrend[] = [];
+  for (const cur = new Date(start); cur < endExclusive; cur.setDate(cur.getDate() + 1)) {
+    const key = toLocalYmd(cur);
+    const existing = byDay.get(key);
+    days.push(
+      existing ?? {
+        day: key,
+        in_qty: 0,
+        out_qty: 0,
+        transfer_qty: 0,
+        adjust_qty: 0,
+        in_moves: 0,
+        out_moves: 0,
+        transfer_moves: 0,
+        adjust_moves: 0,
+        total_moves: 0,
+      },
+    );
+  }
+
+  const totals = days.reduce(
+    (acc, d) => {
+      acc.inQty += d.in_qty;
+      acc.outQty += d.out_qty;
+      acc.transferQty += d.transfer_qty;
+      acc.adjustQty += d.adjust_qty;
+      acc.inMoves += d.in_moves;
+      acc.outMoves += d.out_moves;
+      acc.transferMoves += d.transfer_moves;
+      acc.adjustMoves += d.adjust_moves;
+      acc.totalMoves += d.total_moves;
+      return acc;
+    },
+    {
+      inQty: 0,
+      outQty: 0,
+      transferQty: 0,
+      adjustQty: 0,
+      inMoves: 0,
+      outMoves: 0,
+      transferMoves: 0,
+      adjustMoves: 0,
+      totalMoves: 0,
+    },
+  );
+
+  return { days, locations, totals };
+}

@@ -9,6 +9,7 @@ import { useAuth, useRole } from '../../lib/auth';
 import { useBrand } from '../../lib/brand';
 import { can } from '../../lib/roles';
 import { colors, fs, is, layout, sizing } from '../../lib/theme';
+import { useDriveAutoSync } from '../../lib/driveSync';
 import { useAutoSync } from '../../lib/offline';
 import { UnreadProvider, useUnread } from '../../lib/unread';
 import { Text } from '../../components/ui';
@@ -56,6 +57,7 @@ export default function TabsLayout() {
 
 function SideTabs() {
   useAutoSync(); // send offline scans whenever possible
+  useDriveAutoSync(); // retry queued Owner Drive proof uploads when online
   const role = useRole();
   const { count } = useUnread();
   const { companyName, theme } = useBrand();

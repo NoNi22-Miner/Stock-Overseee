@@ -95,6 +95,9 @@ export type MovementRow = {
   doc_type?: string | null;
   doc_number?: string | null;
   doc_at?: string | null;
+  journal_code?: string | null;
+  container_number?: string | null;
+  customer_name?: string | null;
 };
 
 export type TransferStatus = 'in_transit' | 'short' | 'done';
@@ -156,8 +159,10 @@ export type StockShortageRow = {
   grade_id: string | null;
   client_id: string;
   job_ref: string;
+  journal_code?: string | null;
   kind: 'OUT' | 'TRANSFER';
   customer_name: string;
+  container_number?: string | null;
   truck_plate: string | null;
   requested_qty: number;
   deducted_qty: number;
@@ -223,6 +228,76 @@ export type Team = {
   default_grade_id: string | null;
   recognition_config?: Partial<RecognitionConfig> | null;
   doc_types?: string[] | null;
+};
+
+export type DriveMediaCategory =
+  | 'overcam_muat'
+  | 'overcam_bongkar'
+  | 'input'
+  | 'output'
+  | 'transfer'
+  | 'adjust'
+  | 'journal';
+
+export type DriveMediaPhase = 'begin' | 'item' | 'finish' | 'doc' | 'note';
+
+export type DailyJournalPhoto = {
+  photo_code: string | null;
+  phase: DriveMediaPhase;
+  filename: string;
+  drive_web_view_link: string | null;
+  drive_folder_url: string | null;
+  upload_status: 'pending' | 'uploaded' | 'failed';
+};
+
+export type DailyJournalRow = {
+  row_uid: string;
+  row_source: 'movement' | 'overcam_job' | 'drive_media';
+  team_id: string;
+  location_id: string | null;
+  location_code: string;
+  to_location_id: string | null;
+  to_location_code: string | null;
+  journal_code: string | null;
+  photo_code: string | null;
+  category: DriveMediaCategory;
+  direction: 'IN' | 'OUT' | 'TRANSFER' | 'ADJUST' | 'JOURNAL';
+  status: 'pending' | 'finished';
+  started_at: string | null;
+  finished_at: string | null;
+  journal_at: string;
+  customer_name: string | null;
+  container_number: string | null;
+  truck_plate: string | null;
+  product_id: string | null;
+  item_name: string;
+  barcode: string | null;
+  grade_name: string | null;
+  qty: number;
+  unit: string;
+  doc_type: string | null;
+  doc_number: string | null;
+  job_ref: string | null;
+  actor_name: string | null;
+  drive_web_view_link: string | null;
+  drive_folder_url: string | null;
+  drive_photos: DailyJournalPhoto[];
+  note: string | null;
+  movement_id: number | null;
+  overcam_job_id: string | null;
+};
+
+export type DailyMovementTrend = {
+  day: string;
+  in_qty: number;
+  out_qty: number;
+  transfer_qty: number;
+  adjust_qty: number;
+  in_moves: number;
+  out_moves: number;
+  transfer_moves: number;
+  adjust_moves: number;
+  total_moves: number;
 };
 
 

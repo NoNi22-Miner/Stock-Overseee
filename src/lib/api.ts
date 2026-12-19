@@ -4,6 +4,10 @@ import type { Role } from './roles';
 import type { TeamTheme } from './theme';
 import type {
   Category,
+  DailyJournalRow,
+  DailyMovementTrend,
+  DriveMediaCategory,
+  DriveMediaPhase,
   Term,
   Location,
   LocationKind,
@@ -19,6 +23,7 @@ import type {
   TeamMember,
   Transfer,
 } from './types';
+import type { JournalDirection } from './journalCode';
 
 function check<T>(res: { data: T | null; error: { message: string } | null }): T {
   if (res.error) throw new Error(res.error.message);
@@ -227,9 +232,12 @@ export async function recordAdjustment(input: {
   docType?: string | null;
   docNumber?: string | null;
   docAt?: string | null;
-}) {
+  journalCode?: string | null;
+  containerNumber?: string | null;
+  customerName?: string | null;
+}): Promise<{ id: number | null }> {
   if (input.grade) {
-    const { error } = await supabase.rpc('record_graded_adjustment', {
+    const { data, error } = await supabase.rpc('record_graded_adjustment', {
       p_product_id: input.productId,
       p_grade_id: input.grade.id,
       p_location_id: input.locationId,
@@ -238,11 +246,14 @@ export async function recordAdjustment(input: {
       p_doc_type: input.docType ?? null,
       p_doc_number: input.docNumber ?? null,
       p_doc_at: input.docAt ?? null,
+      p_journal_code: input.journalCode ?? null,
+      p_container_number: input.containerNumber ?? null,
+      p_customer_name: input.customerName ?? null,
     });
     if (error) throw new Error(error.message);
-    return;
+    return { id: (data as { id?: number } | null)?.id ?? null };
   }
-  const { error } = await supabase.rpc('record_adjustment', {
+  const { data, error } = await supabase.rpc('record_adjustment', {
     p_product_id: input.productId,
     p_location_id: input.locationId,
     p_new_qty: input.newQty,
@@ -250,8 +261,12 @@ export async function recordAdjustment(input: {
     p_doc_type: input.docType ?? null,
     p_doc_number: input.docNumber ?? null,
     p_doc_at: input.docAt ?? null,
+    p_journal_code: input.journalCode ?? null,
+    p_container_number: input.containerNumber ?? null,
+    p_customer_name: input.customerName ?? null,
   });
   if (error) throw new Error(error.message);
+  return { id: (data as { id?: number } | null)?.id ?? null };
 }
 
 function normalizeMovementRow(m: MovementRow): MovementRow {
@@ -743,4 +758,235 @@ export async function resolveStockShortage(id: string, mode: ShortageResolveMode
   });
   if (error) throw new Error(error.message);
   return normalizeShortage(data as StockShortageRow);
+}
+
+// Daily Journal, Staff-ID Codes, Graph Trends & Drive Media ------------------
+
+export async function getNextJournalSeq(prefix: string): Promise<number> {
+  const { data, error } = await supabase.rpc('get_next_journal_seq', { p_prefix: prefix });
+  if (error) return 1;
+  const n = Number(data);
+  return Number.isFinite(n) && n >= 1 ? Math.floor(n) : 1;
+}
+
+function normalizeJournalRow(r: DailyJournalRow): DailyJournalRow {
+  return {
+    ...r,
+    qty: Number(r.qty ?? 0),
+    drive_photos: Array.isArray(r.drive_photos) ? r.drive_photos : [],
+  };
+}
+
+export async function listDailyJournal(
+  opts: {
+    locationId?: string | null;
+    direction?: 'IN' | 'OUT' | 'TRANSFER' | 'ADJUST' | 'JOURNAL' | null;
+    status?: 'pending' | 'finished' | null;
+    fromIso?: string | null;
+    toIso?: string | null;
+    limit?: number;
+  } = {},
+): Promise<DailyJournalRow[]> {
+  let q = supabase.from('daily_journal_rows').select('*');
+  if (opts.locationId) {
+    q = q.or(`location_id.eq.${opts.locationId},to_location_id.eq.${opts.locationId}`);
+  }
+  if (opts.direction) q = q.eq('direction', opts.direction);
+  if (opts.status) q = q.eq('status', opts.status);
+  if (opts.fromIso) q = q.gte('journal_at', opts.fromIso);
+  if (opts.toIso) q = q.lte('journal_at', opts.toIso);
+  q = q.order('journal_at', { ascending: false }).limit(opts.limit ?? 300);
+  return (check(await q) as DailyJournalRow[]).map(normalizeJournalRow);
+}
+
+export async function listAllDailyJournal(
+  opts: {
+    locationId?: string | null;
+    direction?: 'IN' | 'OUT' | 'TRANSFER' | 'ADJUST' | 'JOURNAL' | null;
+    status?: 'pending' | 'finished' | null;
+    fromIso?: string | null;
+    toIso?: string | null;
+  } = {},
+): Promise<DailyJournalRow[]> {
+  const rows = await allRows<DailyJournalRow>((from, to) => {
+    let q = supabase.from('daily_journal_rows').select('*');
+    if (opts.locationId) {
+      q = q.or(`location_id.eq.${opts.locationId},to_location_id.eq.${opts.locationId}`);
+    }
+    if (opts.direction) q = q.eq('direction', opts.direction);
+    if (opts.status) q = q.eq('status', opts.status);
+    if (opts.fromIso) q = q.gte('journal_at', opts.fromIso);
+    if (opts.toIso) q = q.lte('journal_at', opts.toIso);
+    return q.order('journal_at', { ascending: false }).order('row_uid', { ascending: false }).range(from, to);
+  });
+  return rows.map(normalizeJournalRow);
+}
+
+export async function listMovementTrends(opts: {
+  fromIso: string;
+  toIso: string;
+  tz: string;
+  locationId?: string | null;
+}): Promise<DailyMovementTrend[]> {
+  const { data, error } = await supabase.rpc('movement_daily_trends', {
+    p_from: opts.fromIso,
+    p_to: opts.toIso,
+    p_tz: opts.tz,
+    p_location_id: opts.locationId ?? null,
+  });
+  if (error) throw new Error(error.message);
+  return ((data ?? []) as DailyMovementTrend[]).map((r) => ({
+    day: String(r.day),
+    in_qty: Number(r.in_qty ?? 0),
+    out_qty: Number(r.out_qty ?? 0),
+    transfer_qty: Number(r.transfer_qty ?? 0),
+    adjust_qty: Number(r.adjust_qty ?? 0),
+    in_moves: Number(r.in_moves ?? 0),
+    out_moves: Number(r.out_moves ?? 0),
+    transfer_moves: Number(r.transfer_moves ?? 0),
+    adjust_moves: Number(r.adjust_moves ?? 0),
+    total_moves: Number(r.total_moves ?? 0),
+  }));
+}
+
+export async function upsertDriveMedia(input: {
+  clientId: string;
+  locationId: string | null;
+  journalCode?: string | null;
+  photoCode?: string | null;
+  category: DriveMediaCategory;
+  direction: JournalDirection;
+  phase: DriveMediaPhase;
+  customerName?: string | null;
+  containerNumber?: string | null;
+  truckPlate?: string | null;
+  itemName?: string | null;
+  qty?: number | null;
+  unit?: string | null;
+  overcamJobId?: string | null;
+  movementId?: number | null;
+  transferId?: string | null;
+  docType?: string | null;
+  docNumber?: string | null;
+  jobRef?: string | null;
+  filename: string;
+  capturedAt: string;
+  driveFileId?: string | null;
+  driveFolderUrl?: string | null;
+  driveWebViewLink?: string | null;
+  uploadStatus: 'pending' | 'uploaded' | 'failed';
+  lastError?: string | null;
+  note?: string | null;
+}): Promise<void> {
+  const { error } = await supabase.rpc('upsert_drive_media', {
+    p_client_id: input.clientId,
+    p_location_id: input.locationId,
+    p_journal_code: input.journalCode ?? null,
+    p_photo_code: input.photoCode ?? null,
+    p_category: input.category,
+    p_direction: input.direction,
+    p_phase: input.phase,
+    p_customer_name: input.customerName ?? null,
+    p_container_number: input.containerNumber ?? null,
+    p_truck_plate: input.truckPlate ?? null,
+    p_item_name: input.itemName ?? null,
+    p_qty: input.qty ?? null,
+    p_unit: input.unit ?? null,
+    p_overcam_job_id: input.overcamJobId ?? null,
+    p_movement_id: input.movementId ?? null,
+    p_transfer_id: input.transferId ?? null,
+    p_doc_type: input.docType ?? null,
+    p_doc_number: input.docNumber ?? null,
+    p_job_ref: input.jobRef ?? null,
+    p_filename: input.filename,
+    p_captured_at: input.capturedAt,
+    p_drive_file_id: input.driveFileId ?? null,
+    p_drive_folder_url: input.driveFolderUrl ?? null,
+    p_drive_web_view_link: input.driveWebViewLink ?? null,
+    p_upload_status: input.uploadStatus,
+    p_last_error: input.lastError ?? null,
+    p_note: input.note ?? null,
+  });
+  if (error) throw new Error(error.message);
+}
+
+export async function uploadPhotoToOwnerDrive(input: {
+  clientId?: string;
+  monthFolder: string;
+  dayFolder: string;
+  jobFolder: string;
+  fileName: string;
+  imageBase64: string;
+  category?: DriveMediaCategory;
+  direction?: JournalDirection;
+  phase?: DriveMediaPhase;
+  journalCode?: string | null;
+  photoCode?: string | null;
+  description?: string | null;
+  locationId?: string | null;
+  customerName?: string | null;
+  containerNumber?: string | null;
+  truckPlate?: string | null;
+  itemName?: string | null;
+  qty?: number | null;
+  unit?: string | null;
+  overcamJobId?: string | null;
+  movementId?: number | null;
+  transferId?: string | null;
+  docType?: string | null;
+  docNumber?: string | null;
+  jobRef?: string | null;
+  capturedAt?: string | null;
+  note?: string | null;
+}): Promise<{
+  ok?: boolean;
+  skipped?: boolean;
+  reason?: string;
+  file_id?: string | null;
+  drive_file_id?: string | null;
+  web_view_link?: string | null;
+  drive_web_view_link?: string | null;
+  folder_url?: string | null;
+  drive_folder_url?: string | null;
+  photo_code?: string | null;
+}> {
+  const { data, error } = await supabase.functions.invoke('gdrive-upload', {
+    body: {
+      client_id: input.clientId ?? null,
+      month_folder: input.monthFolder,
+      day_folder: input.dayFolder,
+      job_folder: input.jobFolder,
+      file_name: input.fileName,
+      image_base64: input.imageBase64,
+      category: input.category ?? null,
+      direction: input.direction ?? null,
+      phase: input.phase ?? null,
+      journal_code: input.journalCode ?? null,
+      photo_code: input.photoCode ?? null,
+      description: input.description ?? null,
+      location_id: input.locationId ?? null,
+      customer_name: input.customerName ?? null,
+      container_number: input.containerNumber ?? null,
+      truck_plate: input.truckPlate ?? null,
+      item_name: input.itemName ?? null,
+      qty: input.qty ?? null,
+      unit: input.unit ?? null,
+      overcam_job_id: input.overcamJobId ?? null,
+      movement_id: input.movementId ?? null,
+      transfer_id: input.transferId ?? null,
+      doc_type: input.docType ?? null,
+      doc_number: input.docNumber ?? null,
+      job_ref: input.jobRef ?? null,
+      captured_at: input.capturedAt ?? null,
+      note: input.note ?? null,
+    },
+  });
+  if (error) {
+    if (error instanceof FunctionsHttpError) {
+      const payload = await error.context.json().catch(() => null);
+      throw new Error(payload?.error ?? error.message);
+    }
+    throw new Error(error.message);
+  }
+  return data;
 }

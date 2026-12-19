@@ -1,4 +1,6 @@
+import { buildDailyJournalTable } from './journalExport';
 import type {
+  DailyJournalRow,
   Location,
   MovementRow,
   Product,
@@ -20,6 +22,7 @@ export type CsoExtractInput = {
   movements: MovementRow[];
   shortages: StockShortageRow[];
   transfers: Transfer[];
+  journalRows?: DailyJournalRow[];
 };
 
 const fmtNum = (n: number | null | undefined) => {
@@ -231,7 +234,7 @@ export function buildCsoSheets(input: CsoExtractInput): { name: string; rows: st
     }
   }
 
-  return [
+  const sheets: { name: string; rows: string[][] }[] = [
     { name: 'Summary', rows: summaryRows },
     { name: 'Stock On Hand', rows: stockRows },
     { name: 'Movements', rows: movementRows },
@@ -239,6 +242,10 @@ export function buildCsoSheets(input: CsoExtractInput): { name: string; rows: st
     { name: 'Transfers', rows: transferRows },
     { name: 'Catalog Opname', rows: opnameRows },
   ];
+  if (input.journalRows && input.journalRows.length > 0) {
+    sheets.push({ name: 'Daily Journal', rows: buildDailyJournalTable(input.journalRows) });
+  }
+  return sheets;
 }
 
 export function buildCsoWorkbook(input: CsoExtractInput): Uint8Array {

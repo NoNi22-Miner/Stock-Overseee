@@ -1,5 +1,6 @@
 import { View } from 'react-native';
 import { formatQty } from '../lib/api';
+import { hasWebNote, stripWebNote } from '../lib/webNote';
 import { colors, fs, kindColor } from '../lib/theme';
 import type { MovementRow } from '../lib/types';
 import { styles, Text } from './ui';
@@ -28,6 +29,14 @@ export function HistoryItem({ item, showProduct = true }: { item: MovementRow; s
   const whenIso = item.doc_at ?? item.scanned_at ?? item.created_at;
   const offlineDelayed =
     item.scanned_at && new Date(item.created_at).getTime() - new Date(item.scanned_at).getTime() > 60_000;
+  const updatedViaWeb = hasWebNote(item.note);
+  const cleanNote = stripWebNote(item.note);
+  const partyLabel = [
+    item.customer_name?.trim(),
+    item.container_number?.trim() ? `[${item.container_number.trim()}]` : '',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return (
     <View style={[styles.card, { borderLeftWidth: 5, borderLeftColor: color, gap: 6 }]}>
@@ -48,6 +57,34 @@ export function HistoryItem({ item, showProduct = true }: { item: MovementRow; s
               <Text style={{ color: colors.primary, fontWeight: '800', fontSize: fs(11) }}>{docLabel}</Text>
             </View>
           ) : null}
+          {item.journal_code ? (
+            <View
+              style={{
+                backgroundColor: '#EEF2FF',
+                borderColor: '#6366F1',
+                borderWidth: 1,
+                borderRadius: 6,
+                paddingHorizontal: 7,
+                paddingVertical: 2,
+              }}
+            >
+              <Text style={{ color: '#4338CA', fontWeight: '800', fontSize: fs(11) }}>{item.journal_code}</Text>
+            </View>
+          ) : null}
+          {updatedViaWeb ? (
+            <View
+              style={{
+                backgroundColor: '#EFF6FF',
+                borderColor: '#60A5FA',
+                borderWidth: 1,
+                borderRadius: 6,
+                paddingHorizontal: 6,
+                paddingVertical: 2,
+              }}
+            >
+              <Text style={{ color: '#1D4ED8', fontWeight: '700', fontSize: fs(10) }}>Updated with WEB</Text>
+            </View>
+          ) : null}
         </View>
         <Text style={{ fontWeight: '800', fontSize: fs(16), color: colors.text }}>
           {item.kind === 'ADJUST' && item.qty_before != null && item.qty_after != null
@@ -57,12 +94,13 @@ export function HistoryItem({ item, showProduct = true }: { item: MovementRow; s
         </Text>
       </View>
       {showProduct && <Text style={styles.title}>{item.product_name}</Text>}
+      {!!partyLabel && <Text style={{ color: colors.text, fontWeight: '600', fontSize: fs(13) }}>{partyLabel}</Text>}
       <Text style={styles.muted}>
         {new Date(whenIso).toLocaleString()}
         {offlineDelayed ? ' (offline)' : ''}
         {item.actor_name ? `  ·  ${item.actor_name}` : ''}
       </Text>
-      {item.note ? <Text style={{ color: colors.text }}>Note: {item.note}</Text> : null}
+      {!!cleanNote && <Text style={{ color: colors.text }}>Note: {cleanNote}</Text>}
     </View>
   );
 }
