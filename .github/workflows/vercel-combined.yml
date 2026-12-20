@@ -1,0 +1,164 @@
+# Builds and deploys a single merged Vercel project hosting:
+#   - /               -> static portal launcher
+#   - /Stock-Overseee -> Stock Overseee Expo Web (/Stock-Overseee subpath)
+#   - /OverCam        -> OverCam Expo Web (/OverCam subpath)
+# Leaves existing .github/workflows/web-build.yml intact in both repos.
+name: Combined Vercel Deploy
+
+on:
+  push:
+    branches:
+      - ccr-e5e142db-hisdnj
+    paths:
+      - 'src/**'
+      - 'assets/**'
+      - 'scripts/**'
+      - 'app.json'
+      - 'app.config.js'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'tsconfig.json'
+      - '.github/workflows/vercel-combined.yml'
+  repository_dispatch:
+    types:
+      - overcam-updated
+  workflow_dispatch:
+    inputs:
+      supabase_url:
+        description: Override EXPO_PUBLIC_SUPABASE_URL (empty uses repository variable)
+        required: false
+        type: string
+      supabase_key:
+        description: Override EXPO_PUBLIC_SUPABASE_KEY, the publishable anon key (empty uses repository variable)
+        required: false
+        type: string
+      overcam_ref:
+        description: OverCam branch/tag to include
+        required: false
+        type: string
+        default: 'main'
+
+concurrency:
+  group: vercel-combined-deploy
+  cancel-in-progress: true
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CI: '1'
+      EXPO_PUBLIC_SUPABASE_URL: ${{ inputs.supabase_url || vars.EXPO_PUBLIC_SUPABASE_URL }}
+      EXPO_PUBLIC_SUPABASE_KEY: ${{ inputs.supabase_key || vars.EXPO_PUBLIC_SUPABASE_KEY }}
+      VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+      VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+      VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+    steps:
+      - name: Checkout Stock-Overseee
+        uses: actions/checkout@v4
+        with:
+          repository: NoNi22-Miner/Stock-Overseee
+          ref: ccr-e5e142db-hisdnj
+          path: stock-oversee
+
+      # Note: OverCam is currently public, so no read token is required.
+      # If either repository is made private later, add a read-only token:
+      #   token: ${{ secrets.REPO_READ_PAT }}
+      - name: Checkout OverCam
+        uses: actions/checkout@v4
+        with:
+          repository: NoNi22-Miner/OverCam
+          ref: ${{ inputs.overcam_ref || 'main' }}
+          path: overcam
+
+      - name: Write client Supabase env files
+        run: |
+          if [ -z "$EXPO_PUBLIC_SUPABASE_URL" ] || [ -z "$EXPO_PUBLIC_SUPABASE_KEY" ]; then
+            echo "::error::Missing EXPO_PUBLIC_SUPABASE_URL or EXPO_PUBLIC_SUPABASE_KEY under Actions Variables."
+            exit 1
+          fi
+          case "$EXPO_PUBLIC_SUPABASE_URL$EXPO_PUBLIC_SUPABASE_KEY" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::EXPO_PUBLIC_SUPABASE_URL and EXPO_PUBLIC_SUPABASE_KEY must each be single-line."
+              exit 1
+              ;;
+          esac
+          umask 077
+          escape() { printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g'; }
+          write_env() {
+            {
+              printf 'EXPO_PUBLIC_SUPABASE_URL="%s"\n' "$(escape "$EXPO_PUBLIC_SUPABASE_URL")"
+              printf 'EXPO_PUBLIC_SUPABASE_KEY="%s"\n' "$(escape "$EXPO_PUBLIC_SUPABASE_KEY")"
+            } > "$1/.env"
+          }
+          write_env stock-oversee
+          write_env overcam
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            stock-oversee/package-lock.json
+            overcam/package-lock.json
+
+      - name: Install & Typecheck Stock-Overseee
+        working-directory: stock-oversee
+        run: |
+          npm ci
+          npx tsc --noEmit
+
+      - name: Install & Typecheck OverCam
+        working-directory: overcam
+        run: |
+          npm ci
+          npx tsc --noEmit
+
+      - name: Build combined Vercel bundle
+        run: |
+          node stock-oversee/scripts/build-combined-vercel.mjs \
+            --stock-dir stock-oversee \
+            --overcam-dir overcam \
+            --out combined
+          FILE_COUNT=$(find combined -type f | wc -l)
+          TOTAL_BYTES=$(du -sb combined | cut -f1)
+          echo "combined_file_count=$FILE_COUNT" >> "$GITHUB_OUTPUT"
+          echo "Combined output: $FILE_COUNT file(s), $TOTAL_BYTES byte(s)"
+        id: bundle
+
+      - name: Verify combined output structure
+        run: |
+          test -f combined/index.html
+          test -f combined/vercel.json
+          test -f combined/Stock-Overseee/index.html
+          test -f combined/OverCam/index.html
+
+      - name: Upload combined bundle artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: combined-vercel-bundle
+          path: combined/
+
+      - name: Deploy combined bundle to Vercel
+        working-directory: combined
+        run: |
+          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            echo "::notice::VERCEL_TOKEN / VERCEL_ORG_ID / VERCEL_PROJECT_ID secrets are not configured yet; skipping live Vercel CLI deploy."
+            exit 0
+          fi
+          ARCHIVE_FLAG=""
+          if [ "${{ steps.bundle.outputs.combined_file_count }}" -ge 14000 ]; then
+            echo "::notice::File count >= 14,000; enabling --archive=tgz for Vercel Hobby limits."
+            ARCHIVE_FLAG="--archive=tgz"
+          fi
+          npx --yes vercel@latest pull --yes --environment=production --token="$VERCEL_TOKEN"
+          npx --yes vercel@latest build --prod --token="$VERCEL_TOKEN"
+          DEPLOY_URL=$(npx --yes vercel@latest deploy --prebuilt --prod $ARCHIVE_FLAG --yes --token="$VERCEL_TOKEN")
+          echo "Deployed combined site to Vercel: $DEPLOY_URL"
+          {
+            echo "### Combined Vercel Deployment"
+            echo "- Portal: $DEPLOY_URL/"
+            echo "- Stock Overseee: $DEPLOY_URL/Stock-Overseee/"
+            echo "- OverCam: $DEPLOY_URL/OverCam/"
+            echo "- Bundle files: ${{ steps.bundle.outputs.combined_file_count }}"
+          } >> "$GITHUB_STEP_SUMMARY"

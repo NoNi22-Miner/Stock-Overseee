@@ -41,6 +41,7 @@
     "ios": "expo run:ios",
     "web": "expo start --web",
     "web:build": "node scripts/web-cli.mjs build",
+    "web:build:combined": "node scripts/build-combined-vercel.mjs",
     "web:serve": "node scripts/web-cli.mjs serve",
     "web:preview": "node scripts/web-cli.mjs preview",
     "web:cli": "node scripts/web-cli.mjs",
