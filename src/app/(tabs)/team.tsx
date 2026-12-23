@@ -89,6 +89,7 @@ export default function TeamScreen() {
                 {item.user_code ? `@${item.user_code}` : 'email login'}
                 {item.username ? ` / ${item.username}` : ''} · {ROLE_LABEL[item.role]}
                 {item.role === 'staff' ? (item.can_transfer ? ' · can transfer' : ' · no transfer') : ''}
+                {item.role === 'oversee' && item.can_web_editor ? ' · Web Editor' : ''}
                 {item.is_active ? '' : ' · disabled'}
               </Text>
               {plan.locked_members.includes(item.id) && (

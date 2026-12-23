@@ -25,6 +25,7 @@ export default function UserScreen() {
   const [role, setRole] = useState<Role>('staff');
   const [active, setActive] = useState(true);
   const [canTransfer, setCanTransfer] = useState(true);
+  const [canWebEditor, setCanWebEditor] = useState(false);
   const [allLocations, setAllLocations] = useState(true);
   const [locationIds, setLocationIds] = useState<string[]>([]);
   const [locations, setLocations] = useState<Location[]>([]);
@@ -49,6 +50,7 @@ export default function UserScreen() {
         setRole(m.role);
         setActive(m.is_active);
         setCanTransfer(m.can_transfer);
+        setCanWebEditor(Boolean(m.can_web_editor));
         setAllLocations(m.all_locations);
         setLocationIds(m.location_ids ?? []);
       })
@@ -101,6 +103,7 @@ export default function UserScreen() {
         role,
         password,
         can_transfer: canTransfer,
+        can_web_editor: role === 'oversee' ? canWebEditor : false,
         all_locations: allLocations,
         location_ids: allLocations ? [] : locationIds,
       }),
@@ -128,6 +131,7 @@ export default function UserScreen() {
               role,
               is_active: active,
               can_transfer: canTransfer,
+              can_web_editor: role === 'oversee' ? canWebEditor : false,
               all_locations: allLocations,
               location_ids: allLocations ? [] : locationIds,
             }),
@@ -214,6 +218,17 @@ export default function UserScreen() {
                 <Text style={styles.muted}>Move stock between locations (e.g. WRH → TOKO)</Text>
               </View>
               <Switch value={canTransfer} onValueChange={setCanTransfer} />
+            </View>
+          )}
+          {role === 'oversee' && (
+            <View style={[styles.row, { justifyContent: 'space-between', marginTop: 4 }]}>
+              <View style={{ flex: 1 }}>
+                <Text style={{ color: colors.text, fontSize: fs(16) }}>Allow Desktop Web Editor</Text>
+                <Text style={styles.muted}>
+                  Bulk edit Catalog, Weights, Labels, Table Recognition, and Opname on PC Web (≥ 1024px)
+                </Text>
+              </View>
+              <Switch value={canWebEditor} onValueChange={setCanWebEditor} />
             </View>
           )}
 

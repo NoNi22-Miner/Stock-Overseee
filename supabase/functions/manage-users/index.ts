@@ -215,6 +215,7 @@ Deno.serve(async (req) => {
           role,
           is_active: true,
           can_transfer: body.can_transfer !== false,
+          can_web_editor: role === 'oversee' ? Boolean(body.can_web_editor) : false,
         });
         if (profErr) {
           await admin.auth.admin.deleteUser(created.user.id);
@@ -245,8 +246,14 @@ Deno.serve(async (req) => {
             patch.user_code = userCode;
             patch.username = username;
           }
-          if (body.role !== undefined) patch.role = checkRole(body.role);
+          const nextRole = body.role !== undefined ? checkRole(body.role) : target.role;
+          if (body.role !== undefined) patch.role = nextRole;
           if (typeof body.can_transfer === 'boolean') patch.can_transfer = body.can_transfer;
+          if (nextRole !== 'oversee') {
+            patch.can_web_editor = false;
+          } else if (typeof body.can_web_editor === 'boolean') {
+            patch.can_web_editor = body.can_web_editor;
+          }
           if (typeof body.is_active === 'boolean') {
             patch.is_active = body.is_active;
             if (!body.is_active) patch.is_online = false;

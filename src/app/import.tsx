@@ -259,7 +259,9 @@ export default function ImportScreen() {
     try {
       const dataRows = mode === 'adjust' ? [OPNAME_TEMPLATE_HEADER, OPNAME_TEMPLATE_EXAMPLE] : [TEMPLATE_HEADER, TEMPLATE_EXAMPLE];
       const fname = mode === 'adjust' ? 'stock-opname-template.xlsx' : 'item-import-template.xlsx';
-      const bytes = writeXlsx(dataRows);
+      const bytes = writeXlsx(dataRows, mode === 'adjust' ? 'Stock Opname' : 'Items', {
+        numericCols: mode === 'adjust' ? [6, 7] : [13, 14, 16],
+      });
       await shareOrDownloadXlsx(fname, bytes, mode === 'adjust' ? 'Stock opname template' : 'Item import template');
     } catch (e) {
       Alert.alert('Could not make the template', (e as Error).message);
@@ -270,13 +272,30 @@ export default function ImportScreen() {
     try {
       const active = [...products.filter((p) => p.is_active)].sort((a, b) => a.name.localeCompare(b.name));
       const locCode = defaultLoc?.code || defaultLoc?.name || '';
+      const termName = (id: string) => dict.termById.get(id)?.name ?? '';
       const rows = active.map((p) => {
         const qty = defaultLoc ? (stockByKey.get(`${defaultLoc.id}|${p.id}`) ?? 0) : 0;
-        return [p.barcode || '', p.name, String(qty), locCode, ''];
+        const labels = (p.label_ids ?? []).map(termName).filter(Boolean);
+        return [
+          p.barcode || '',
+          p.name,
+          labels[0] ?? '',
+          labels[1] ?? '',
+          labels[2] ?? '',
+          p.unit,
+          p.weight_kg != null ? String(p.weight_kg) : '',
+          String(qty),
+          locCode,
+          '',
+        ];
       });
       const safeLoc = (defaultLoc?.code || 'stock').replace(/[^a-zA-Z0-9_-]+/g, '-');
       const fname = `stock-opname-${safeLoc}-${formatLocalDate()}.xlsx`;
-      const bytes = writeXlsx([OPNAME_TEMPLATE_HEADER, ...(rows.length ? rows : [OPNAME_TEMPLATE_EXAMPLE])]);
+      const bytes = writeXlsx(
+        [OPNAME_TEMPLATE_HEADER, ...(rows.length ? rows : [OPNAME_TEMPLATE_EXAMPLE])],
+        'Stock Opname',
+        { numericCols: [6, 7] },
+      );
       await shareOrDownloadXlsx(fname, bytes, 'Current Stock Opname Sheet');
     } catch (e) {
       Alert.alert('Could not export current stock sheet', (e as Error).message);
@@ -330,6 +349,10 @@ export default function ImportScreen() {
 
   async function saveAdjustments() {
     if (!adjustCheck) return;
+    if (Platform.OS === 'web' && !opnameNote.trim()) {
+      Alert.alert('Opname note required', 'Enter an adjustment note (auto-tagged "Updated with WEB (ADJUST)").');
+      return;
+    }
     const payloads = adjustCheck.rows
       .filter((r) => r.status === 'adjust' && r.payload)
       .map((r) => r.payload as ImportAdjustmentRow);
@@ -421,13 +444,13 @@ export default function ImportScreen() {
                 Table).
               </Text>
               <Text style={{ color: colors.text }}>
-                2. Or use the template: Category · Grade · Label 1-3 · Size 1-5 · Brand · Mark · Unit · Min stock · Code ·
-                Qty · Location · Remark. Blank grade uses the standard grade ({standardName ?? 'B'}).
+                2. Or use the template: Category · Grade · Label 1-3 · Size 1-5 · Brand · Mark · Unit · Weight / Unit (KG) ·
+                Min stock · Code · Qty · Location · Remark. Blank grade uses the standard grade ({standardName ?? 'B'}).
               </Text>
               <Text style={styles.muted}>To update real-time stock counts on existing items, switch to Stock Opname / Adjust.</Text>
               {Platform.OS === 'web' && (
                 <Text style={{ color: colors.primary, fontWeight: '600' }}>
-                  Web / PC Mode · Does not consume mobile device slot · Opening stock notes tag &quot;Updated with WEB&quot;.
+                  Paper-Only Web · Does not consume mobile device slot · Opening stock auto-tags &quot;Updated with WEB (INPUT)&quot;.
                 </Text>
               )}
             </Card>
@@ -440,7 +463,7 @@ export default function ImportScreen() {
               </Text>
               {Platform.OS === 'web' && (
                 <Text style={{ color: colors.primary, fontWeight: '600' }}>
-                  Web / PC Mode · Does not consume mobile device slot · Stock adjustments auto-tag &quot;Updated with WEB&quot;.
+                  Paper-Only Web · Does not consume mobile device slot · Stock adjustments auto-tag &quot;Updated with WEB (ADJUST)&quot;.
                 </Text>
               )}
               {locations.length > 0 && (
@@ -450,7 +473,7 @@ export default function ImportScreen() {
                 </>
               )}
               <Field
-                label="Opname note"
+                label={Platform.OS === 'web' ? 'Opname / Adjustment note (required on Web)' : 'Opname note'}
                 value={opnameNote}
                 onChangeText={setOpnameNote}
                 maxLength={120}
@@ -662,6 +685,7 @@ export default function ImportScreen() {
               <Text style={styles.muted}>
                 Row {r.row} · {STATUS[r.status].label}
                 {r.item ? ` · ${r.item.unit}` : ''}
+                {r.item?.weight_kg != null ? ` · ${r.item.weight_kg} kg/unit` : ''}
                 {r.item?.qty ? ` · opening ${r.item.qty}${r.item.location ? ` at ${r.item.location}` : ' at warehouse'}` : ''}
               </Text>
               <Text style={styles.title}>{r.name ?? r.source}</Text>

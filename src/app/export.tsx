@@ -12,6 +12,7 @@ import {
   listAllHistory,
   listAllShortages,
   listAllTransfers,
+  listExtractedCustomers,
   listLocations,
   listMyStock,
   listProducts,
@@ -24,6 +25,7 @@ import { useRecognition } from '../lib/recognition';
 import { colors, fs } from '../lib/theme';
 import type {
   DailyJournalRow,
+  ExtractedCustomerRow,
   Location,
   MovementRow,
   Product,
@@ -70,7 +72,7 @@ export default function ExportScreen() {
   const role = useRole();
   const canImport = can.manageProducts(role);
   const canUseLoc = useLocationAccess();
-  const { docTypes } = useRecognition();
+  const { data: recData, docTypes } = useRecognition();
 
   const [preset, setPreset] = useState<Preset>('30d');
   const [fromDate, setFromDate] = useState(() => daysAgoDate(30));
@@ -78,6 +80,7 @@ export default function ExportScreen() {
   const [locationId, setLocationId] = useState<string | null>(null);
   const [docTypeFilter, setDocTypeFilter] = useState<string | null>(null);
   const [includeJournal, setIncludeJournal] = useState(true);
+  const [includeCustomers, setIncludeCustomers] = useState(true);
 
   const [teamName, setTeamName] = useState('Stock Oversee');
   const [locations, setLocations] = useState<Location[]>([]);
@@ -87,6 +90,7 @@ export default function ExportScreen() {
   const [shortages, setShortages] = useState<StockShortageRow[]>([]);
   const [transfers, setTransfers] = useState<Transfer[]>([]);
   const [journalRows, setJournalRows] = useState<DailyJournalRow[]>([]);
+  const [customers, setCustomers] = useState<ExtractedCustomerRow[]>([]);
   const [loading, setLoading] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -110,7 +114,7 @@ export default function ExportScreen() {
     setLoading(true);
     setError(null);
     try {
-      const [team, locs, prods, st, moves, sh, tr, dj] = await Promise.all([
+      const [team, locs, prods, st, moves, sh, tr, dj, cust] = await Promise.all([
         getMyTeam().catch(() => null),
         listLocations(true),
         listProducts(),
@@ -128,6 +132,11 @@ export default function ExportScreen() {
           fromIso: bounds.fromIso,
           toIso: bounds.toIso,
         }),
+        listExtractedCustomers({
+          locationId,
+          fromIso: bounds.fromIso,
+          toIso: bounds.toIso,
+        }),
       ]);
       if (team?.name) setTeamName(team.name);
       const accessible = locs.filter((l) => canUseLoc(l.id));
@@ -140,6 +149,7 @@ export default function ExportScreen() {
         locationId ? tr.filter((t) => t.from_location_id === locationId || t.to_location_id === locationId) : tr,
       );
       setJournalRows(dj);
+      setCustomers(cust);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -185,7 +195,9 @@ export default function ExportScreen() {
       movements,
       shortages,
       transfers,
+      terms: recData.terms,
       journalRows: includeJournal ? journalRows : undefined,
+      customers: includeCustomers ? customers : undefined,
     }),
     [
       teamName,
@@ -199,8 +211,11 @@ export default function ExportScreen() {
       movements,
       shortages,
       transfers,
+      recData.terms,
       includeJournal,
       journalRows,
+      includeCustomers,
+      customers,
     ],
   );
 
@@ -239,7 +254,12 @@ export default function ExportScreen() {
     } else {
       await deliverFile(
         `${slug}${locSuffix}-${stamp}.xlsx`,
-        writeXlsx(sheet.rows, sheet.name),
+        writeXlsx(sheet.rows, sheet.name, {
+          numericCols: sheet.numericCols,
+          integerCols: sheet.integerCols,
+          freezeHeader: sheet.freezeHeader,
+          autoFilter: sheet.autoFilter,
+        }),
         XLSX_MIME,
         `Export ${sheetName} Excel`,
       );
@@ -253,6 +273,7 @@ export default function ExportScreen() {
           <Chip label="← Import / Photo" active={false} color={colors.primary} onPress={() => router.replace('/import')} />
         )}
         <Chip label="Export / Extract CSO" active color={colors.primary} onPress={() => {}} />
+        <Chip label="Customer List →" active={false} color={colors.transfer} onPress={() => router.push('/customers')} />
       </View>
 
       <Card style={{ gap: 8 }}>
@@ -281,6 +302,28 @@ export default function ExportScreen() {
             active={false}
             color={colors.warn}
             onPress={() => runExport('quick-short', () => exportSingleSheet('Consolidation', 'cso-consolidation', 'xlsx'))}
+          />
+          <Chip
+            label="Customer List (.xlsx)"
+            active={false}
+            color={colors.transfer}
+            onPress={() =>
+              runExport('quick-customers', async () => {
+                const rows = buildCsoSheets({ ...extractInput, customers }).find((s) => s.name === 'Customer List')?.rows;
+                if (!rows?.length) {
+                  Alert.alert('Nothing to export', 'No customer records in this range.');
+                  return;
+                }
+                const stamp = formatLocalDate();
+                const locSuffix = chosenLocation ? `-${chosenLocation.code}` : '';
+                await deliverFile(
+                  `customer-list${locSuffix}-${stamp}.xlsx`,
+                  writeXlsx(rows, 'Customer List'),
+                  XLSX_MIME,
+                  'Export Customer List Excel',
+                );
+              })
+            }
           />
         </View>
       </Card>
@@ -365,6 +408,7 @@ export default function ExportScreen() {
           />
           <StatPill label="Transfers" value={String(transfers.length)} />
           <StatPill label="Daily Journal" value={String(journalRows.length)} />
+          <StatPill label="Customers" value={String(customers.length)} />
         </View>
         <View style={styles.chipRow}>
           <Chip
@@ -372,6 +416,12 @@ export default function ExportScreen() {
             active={includeJournal}
             color={colors.primary}
             onPress={() => setIncludeJournal((v) => !v)}
+          />
+          <Chip
+            label={includeCustomers ? '✓ Include Customer List Tab' : 'Include Customer List Tab'}
+            active={includeCustomers}
+            color={colors.transfer}
+            onPress={() => setIncludeCustomers((v) => !v)}
           />
         </View>
         <Button
@@ -382,12 +432,59 @@ export default function ExportScreen() {
         />
         <Text style={styles.muted}>
           Includes Summary, Stock On Hand, Movements (with DO/TGO/OTC & timestamps), Consolidation, Transfers,
-          Opname-ready Catalog{includeJournal ? ', and Daily Journal (with Photo Codes & Drive links)' : ''}.
+          Opname-ready Catalog{includeJournal ? ', Daily Journal (with Photo Codes & Drive links)' : ''}
+          {includeCustomers ? ', and Customer List (OverCam + OverSee)' : ''}.
         </Text>
       </Card>
 
       <Card style={{ gap: 10 }}>
         <Text style={styles.title}>Single-Sheet Extracts</Text>
+        <ExtractRow
+          title="Customer List (OverCam + OverSee)"
+          subtitle={`${customers.length} extracted customers, containers, plates & job counts`}
+          busy={busyKey}
+          k="customers"
+          onXlsx={() =>
+            runExport('customers-x', async () => {
+              const rows = buildCsoSheets({ ...extractInput, customers }).find((s) => s.name === 'Customer List')?.rows;
+              if (!rows?.length) {
+                Alert.alert('Nothing to export', 'No customer records found in this range.');
+                return;
+              }
+              const stamp = formatLocalDate();
+              const locSuffix = chosenLocation ? `-${chosenLocation.code}` : '';
+              await deliverFile(
+                `Customer-List${locSuffix}-${stamp}.xlsx`,
+                writeXlsx(rows, 'Customer List'),
+                XLSX_MIME,
+                'Export Customer List Excel',
+              );
+            })
+          }
+          onCsv={() =>
+            runExport('customers-c', async () => {
+              const rows = buildCsoSheets({ ...extractInput, customers }).find((s) => s.name === 'Customer List')?.rows;
+              if (!rows?.length) {
+                Alert.alert('Nothing to export', 'No customer records found in this range.');
+                return;
+              }
+              const stamp = formatLocalDate();
+              const locSuffix = chosenLocation ? `-${chosenLocation.code}` : '';
+              await deliverFile(
+                `Customer-List${locSuffix}-${stamp}.csv`,
+                buildCsv(rows),
+                CSV_MIME,
+                'Export Customer List CSV',
+              );
+            })
+          }
+        />
+        <Button
+          title="Open Full Customer Directory Filter"
+          variant="outline"
+          color={colors.transfer}
+          onPress={() => router.push('/customers')}
+        />
         <ExtractRow
           title="Daily Journal Report"
           subtitle={`${journalRows.length} entries with Photo Codes & Drive Photo Links`}

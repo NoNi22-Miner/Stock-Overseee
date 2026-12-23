@@ -246,6 +246,12 @@ export async function submitProofPhoto(input: {
   webViewLink?: string | null;
   error?: string;
 }> {
+  if (Platform.OS === 'web') {
+    return {
+      status: 'failed',
+      error: 'Visual proof-of-work photos are mobile-only; Live Web App is for paper data entry.',
+    };
+  }
   const clientId = input.clientId || newClientId();
   const capturedAt = input.capturedAt || new Date().toISOString();
   const dt = new Date(capturedAt);
@@ -366,6 +372,9 @@ export async function submitProofPhoto(input: {
 let driveSyncing: Promise<{ uploaded: number; remaining: number }> | null = null;
 
 export function syncDriveQueue(includeDisconnected = false) {
+  if (Platform.OS === 'web') {
+    return Promise.resolve({ uploaded: 0, remaining: 0 });
+  }
   if (driveSyncing) return driveSyncing;
   driveSyncing = (async () => {
     let uploaded = 0;
@@ -408,15 +417,17 @@ export function syncDriveQueue(includeDisconnected = false) {
 export function useDriveAutoSync() {
   const online = useOnline();
   const q = useDriveQueue();
-  const hasPending = q.some((x) => x.status === 'pending');
+  const hasPending = Platform.OS !== 'web' && q.some((x) => x.status === 'pending');
 
   useEffect(() => {
+    if (Platform.OS === 'web') return;
     if (online && hasPending) {
       syncDriveQueue(false);
     }
   }, [online, hasPending]);
 
   useEffect(() => {
+    if (Platform.OS === 'web') return;
     return onQueueSync(() => {
       syncDriveQueue(false);
     });

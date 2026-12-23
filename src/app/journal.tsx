@@ -22,7 +22,7 @@ import { submitProofPhoto, syncDriveQueue, useDriveQueue } from '../lib/driveSyn
 import { formatPhotoCode } from '../lib/journalCode';
 import { buildDailyJournalCsv, buildDailyJournalTable, formatCustomerContainer } from '../lib/journalExport';
 import { allocateStockJournalCode } from '../lib/journalSeq';
-import { hasWebNote, stripWebNote } from '../lib/webNote';
+import { extractWebNoteKind, hasWebNote, stripWebNote } from '../lib/webNote';
 import { colors, fs, kindColor } from '../lib/theme';
 import type { DailyJournalRow, Location } from '../lib/types';
 import { writeXlsx } from '../lib/xlsx';
@@ -329,12 +329,20 @@ export default function DailyJournalScreen() {
             disabled={loading || !!busyExport}
             onPress={() => onExport('csv')}
           />
-          <Button
-            title={showNoteComposer ? 'Close' : '+ Journal'}
-            variant="outline"
-            onPress={() => setShowNoteComposer((v) => !v)}
-          />
+          {Platform.OS !== 'web' && (
+            <Button
+              title={showNoteComposer ? 'Close' : '+ Journal'}
+              variant="outline"
+              onPress={() => setShowNoteComposer((v) => !v)}
+            />
+          )}
         </View>
+
+        {Platform.OS === 'web' && (
+          <Text style={{ color: colors.primary, fontWeight: '600', fontSize: fs(12) }}>
+            Live Web View · Shows all paper entries &amp; mobile Drive proof links (uploading proof photos is mobile-only).
+          </Text>
+        )}
 
         {/* Date Filter */}
         <View style={styles.chipRow}>
@@ -411,8 +419,8 @@ export default function DailyJournalScreen() {
         </View>
       </Card>
 
-      {/* Queued Local Proof Photos Banner */}
-      {driveQueue.length > 0 && (
+      {/* Queued Local Proof Photos Banner (mobile only) */}
+      {Platform.OS !== 'web' && driveQueue.length > 0 && (
         <Card style={{ borderColor: colors.warn, backgroundColor: '#FFFBEB', gap: 8 }}>
           <Text style={{ color: '#92400E', fontWeight: '800' }}>
             ☁️ {driveQueue.length} local proof photo(s) queued for Owner Google Drive
@@ -427,8 +435,8 @@ export default function DailyJournalScreen() {
         </Card>
       )}
 
-      {/* Standalone Journal Attachment Composer */}
-      {showNoteComposer && (
+      {/* Standalone Journal Attachment Composer (mobile only — Live Web has no proof photo capture/upload) */}
+      {Platform.OS !== 'web' && showNoteComposer && (
         <Card style={{ gap: 10, borderColor: '#7C3AED', borderWidth: 1.5 }}>
           <Text style={[styles.title, { color: '#6D28D9' }]}>New Standalone Journal Proof</Text>
           <Text style={styles.muted}>
@@ -509,6 +517,9 @@ export default function DailyJournalScreen() {
               ? `${r.location_code || '?'} → ${r.to_location_code}`
               : r.location_code || '';
           const updatedViaWeb = hasWebNote(r.note);
+          const webKind =
+            extractWebNoteKind(r.note) ??
+            (r.direction === 'IN' ? 'INPUT' : r.direction === 'OUT' ? 'OUTPUT' : r.direction);
           const cleanNote = stripWebNote(r.note);
           const photos = (r.drive_photos ?? []).filter((p) => p.drive_web_view_link || p.photo_code);
 
@@ -550,7 +561,9 @@ export default function DailyJournalScreen() {
                   ) : null}
                   {updatedViaWeb ? (
                     <View style={[pill, { borderColor: '#60A5FA', backgroundColor: '#EFF6FF' }]}>
-                      <Text style={{ color: '#1D4ED8', fontWeight: '700', fontSize: fs(10) }}>Updated with WEB</Text>
+                      <Text style={{ color: '#1D4ED8', fontWeight: '700', fontSize: fs(10) }}>
+                        Updated with WEB · {webKind}
+                      </Text>
                     </View>
                   ) : null}
                 </View>

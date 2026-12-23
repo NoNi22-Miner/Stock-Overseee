@@ -168,18 +168,18 @@ function launcherHtml() {
       <section class="grid">
         <a class="card stock" href="/Stock-Overseee/">
           <div>
-            <span class="badge">Inventory &amp; Journal</span>
+            <span class="badge">Paper Data Grid &amp; Master Data</span>
             <h2>Stock Overseee</h2>
-            <p>Stock levels across WRH/TOKO, 4-layer Scan (DO/TGO/OTC), Daily Journal, Consolidation, Opname &amp; CSO Export.</p>
+            <p>Full Web Data Grid (IN/OUT/Transfer/Adjust by paper), live Master Data &amp; Recognition editing, Daily Journal, Customer Directory &amp; CSO Export.</p>
           </div>
           <span class="cta">Open /Stock-Overseee/ &rarr;</span>
         </a>
 
         <a class="card cam" href="/OverCam/">
           <div>
-            <span class="badge">Dock Camera &amp; Reports</span>
+            <span class="badge">Read-Only Web Monitor</span>
             <h2>OverCam</h2>
-            <p>Loading (Muat) &amp; Unloading (Bongkar) Timemark proof, Pending trucks, WhatsApp/Telegram reports &amp; Drive sync.</p>
+            <p>Read-only Web portal to view mobile proof-of-work jobs, Drive photo links, Missing Qty alerts &amp; Customer lists. Camera capture stays mobile-only.</p>
           </div>
           <span class="cta">Open /OverCam/ &rarr;</span>
         </a>

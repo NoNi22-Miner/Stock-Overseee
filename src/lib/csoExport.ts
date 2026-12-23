@@ -1,14 +1,23 @@
+import { buildCustomerDirectoryTable } from './customerExport';
 import { buildDailyJournalTable } from './journalExport';
 import type {
   DailyJournalRow,
+  ExtractedCustomerRow,
   Location,
   MovementRow,
   Product,
   StockRow,
   StockShortageRow,
+  Term,
   Transfer,
 } from './types';
-import { writeMultiSheetXlsx } from './xlsx';
+import {
+  formatWeightKg,
+  howToReadEditSheetSpec,
+  isMissingWeight,
+  totalWeightKg,
+} from './webEditor';
+import { writeMultiSheetXlsx, type XlsxSheetSpec } from './xlsx';
 
 export type CsoExtractInput = {
   teamName: string;
@@ -22,7 +31,9 @@ export type CsoExtractInput = {
   movements: MovementRow[];
   shortages: StockShortageRow[];
   transfers: Transfer[];
+  terms?: Term[];
   journalRows?: DailyJournalRow[];
+  customers?: ExtractedCustomerRow[];
 };
 
 const fmtNum = (n: number | null | undefined) => {
@@ -39,11 +50,24 @@ const fmtTs = (iso: string | null | undefined) => {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
 };
 
-export function buildCsoSheets(input: CsoExtractInput): { name: string; rows: string[][] }[] {
+export function buildCsoSheets(input: CsoExtractInput): XlsxSheetSpec[] {
   const locById = new Map(input.locations.map((l) => [l.id, l]));
+  const productById = new Map(input.products.map((p) => [p.id, p]));
+  const termById = new Map((input.terms ?? []).map((t) => [t.id, t]));
   const openShortages = input.shortages.filter((s) => s.status === 'open');
   const totalMissing = openShortages.reduce((sum, s) => sum + Number(s.missing_qty || 0), 0);
   const openTransfers = input.transfers.filter((t) => t.status === 'in_transit' || t.status === 'short');
+
+  const activeCatalog = input.products.filter((p) => p.is_active);
+  const missingWeightCount = activeCatalog.filter((p) => isMissingWeight(p)).length;
+  let totalStockWeightKg = 0;
+  for (const s of input.stock) {
+    const prod = productById.get(s.product_id);
+    totalStockWeightKg += totalWeightKg(Number(s.qty || 0), {
+      weight_kg: prod?.weight_kg ?? s.weight_kg ?? null,
+      unit: prod?.unit ?? s.unit,
+    });
+  }
 
   // Count movements by Action & Doc Type for the executive summary sheet
   const byKind = new Map<string, number>();
@@ -64,8 +88,14 @@ export function buildCsoSheets(input: CsoExtractInput): { name: string; rows: st
       'Applied to Movements, Consolidation & Transfers',
     ],
     ['Location Filter', input.locationCode || 'All Locations', ''],
-    ['Active Catalog Items', String(input.products.filter((p) => p.is_active).length), `${input.products.length} total items`],
+    ['Active Catalog Items', String(activeCatalog.length), `${input.products.length} total items`],
+    ['Missing Weight SKUs', String(missingWeightCount), 'Active non-KG items with blank Weight / Unit (KG)'],
     ['Stock On Hand Rows', String(input.stock.length), `${input.stock.filter((s) => s.is_low).length} low stock alerts`],
+    [
+      'Total Stock Weight',
+      `${formatWeightKg(totalStockWeightKg) || '0'} KG`,
+      `${formatWeightKg(totalStockWeightKg / 1000) || '0'} Tons (qty * COALESCE(weight_kg, 1 if KG))`,
+    ],
     ['Movements Extracted', String(input.movements.length), `IN ${byKind.get('IN') ?? 0} · OUT ${byKind.get('OUT') ?? 0} · TRANSFER ${byKind.get('TRANSFER') ?? 0} · ADJUST ${byKind.get('ADJUST') ?? 0}`],
     ['Open Consolidation Missing', String(openShortages.length), `Total Missing Qty: ${fmtNum(totalMissing)}`],
     ['Open Transfers', String(openTransfers.length), `${input.transfers.length} transfers in period`],
@@ -77,20 +107,41 @@ export function buildCsoSheets(input: CsoExtractInput): { name: string; rows: st
   ];
 
   const stockRows: string[][] = [
-    ['Location Code', 'Location Name', 'Item Code', 'Item Name', 'Unit', 'Qty On Hand', 'Min Stock', 'Status', 'Alert'],
+    [
+      'Location Code',
+      'Location Name',
+      'Code',
+      'Item Name',
+      'Unit',
+      'Qty On Hand',
+      'Weight / Unit (KG)',
+      'Total Weight (KG)',
+      'Min Stock',
+      'Status',
+      'Alert',
+    ],
     ...[...input.stock]
       .sort((a, b) => a.location_code.localeCompare(b.location_code) || a.product_name.localeCompare(b.product_name))
-      .map((s) => [
-        s.location_code,
-        locById.get(s.location_id)?.name ?? s.location_name,
-        s.barcode,
-        s.product_name,
-        s.unit,
-        fmtNum(s.qty),
-        fmtNum(s.min_stock),
-        Number(s.qty) <= 0 ? 'ZERO' : s.is_low ? 'LOW' : 'OK',
-        s.is_low ? 'Below min' : '',
-      ]),
+      .map((s) => {
+        const prod = productById.get(s.product_id);
+        const weightUnit = prod?.weight_kg ?? s.weight_kg ?? null;
+        const unit = prod?.unit ?? s.unit;
+        const hasWeight = weightUnit != null || unit.trim().toUpperCase() === 'KG';
+        const totWeight = totalWeightKg(Number(s.qty || 0), { weight_kg: weightUnit, unit });
+        return [
+          s.location_code,
+          locById.get(s.location_id)?.name ?? s.location_name,
+          s.barcode,
+          s.product_name,
+          unit,
+          fmtNum(s.qty),
+          weightUnit != null ? formatWeightKg(weightUnit) : '',
+          hasWeight ? formatWeightKg(totWeight) : '',
+          fmtNum(s.min_stock),
+          Number(s.qty) <= 0 ? 'ZERO' : s.is_low ? 'LOW' : 'OK',
+          s.is_low ? 'Below min' : '',
+        ];
+      }),
   ];
 
   const movementRows: string[][] = [
@@ -206,7 +257,7 @@ export function buildCsoSheets(input: CsoExtractInput): { name: string; rows: st
     ]),
   ];
 
-  // Opname-compatible sheet: upload straight back to Import -> Stock Opname / Adjust (never duplicates items)
+  // Opname-compatible sheet: upload straight back to Import / Desktop Editor without duplicating SKUs
   const stockByLocAndProd = new Map<string, StockRow>();
   for (const s of input.stock) stockByLocAndProd.set(`${s.location_id}|${s.product_id}`, s);
   const opnameLocs = input.locationCode
@@ -214,36 +265,64 @@ export function buildCsoSheets(input: CsoExtractInput): { name: string; rows: st
     : input.locations.filter((l) => l.is_active);
   const targetLocs = opnameLocs.length > 0 ? opnameLocs : input.locations.slice(0, 1);
 
-  const opnameRows: string[][] = [['Code', 'Name', 'Qty', 'Location', 'Note', 'Unit', 'Min Stock', 'Active']];
+  const opnameRows: string[][] = [
+    [
+      'Code',
+      'Name',
+      'Label 1',
+      'Label 2',
+      'Label 3',
+      'Unit',
+      'Weight / Unit (KG)',
+      'Qty',
+      'Total Weight (KG)',
+      'Location',
+      'Note',
+      'Min Stock',
+      'Active',
+    ],
+  ];
   const activeProducts = [...input.products]
     .filter((p) => p.is_active)
     .sort((a, b) => a.name.localeCompare(b.name));
   for (const loc of targetLocs) {
     for (const p of activeProducts) {
       const s = stockByLocAndProd.get(`${loc.id}|${p.id}`);
+      const qty = s?.qty ?? 0;
+      const labels = (p.label_ids ?? []).map((id) => termById.get(id)?.name ?? '').filter(Boolean);
+      const hasWeight = p.weight_kg != null || p.unit.trim().toUpperCase() === 'KG';
       opnameRows.push([
         p.barcode,
         p.name,
-        fmtNum(s?.qty ?? 0),
+        labels[0] ?? '',
+        labels[1] ?? '',
+        labels[2] ?? '',
+        p.unit,
+        p.weight_kg != null ? formatWeightKg(p.weight_kg) : '',
+        fmtNum(qty),
+        hasWeight ? formatWeightKg(totalWeightKg(qty, p)) : '',
         loc.code,
         'Stock Opname',
-        p.unit,
         fmtNum(p.min_stock),
         p.is_active ? 'YES' : 'NO',
       ]);
     }
   }
 
-  const sheets: { name: string; rows: string[][] }[] = [
-    { name: 'Summary', rows: summaryRows },
-    { name: 'Stock On Hand', rows: stockRows },
-    { name: 'Movements', rows: movementRows },
-    { name: 'Consolidation', rows: shortageRows },
-    { name: 'Transfers', rows: transferRows },
-    { name: 'Catalog Opname', rows: opnameRows },
+  const sheets: XlsxSheetSpec[] = [
+    { name: 'Summary', rows: summaryRows, autoFilter: false },
+    { name: 'Stock On Hand', rows: stockRows, integerCols: [5, 8], numericCols: [6, 7] },
+    { name: 'Movements', rows: movementRows, integerCols: [7, 9, 10] },
+    { name: 'Consolidation', rows: shortageRows, integerCols: [6, 7, 8] },
+    { name: 'Transfers', rows: transferRows, integerCols: [6, 7, 8, 9, 10, 11] },
+    { name: 'Catalog Opname', rows: opnameRows, numericCols: [6, 7, 8, 11] },
+    howToReadEditSheetSpec(),
   ];
   if (input.journalRows && input.journalRows.length > 0) {
     sheets.push({ name: 'Daily Journal', rows: buildDailyJournalTable(input.journalRows) });
+  }
+  if (input.customers && input.customers.length > 0) {
+    sheets.push({ name: 'Customer List', rows: buildCustomerDirectoryTable(input.customers) });
   }
   return sheets;
 }

@@ -1,34 +1,37 @@
-import { useFocusEffect } from 'expo-router';
+import { router, useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
-import { Alert, FlatList, Pressable, ScrollView, Switch, TextInput, View } from 'react-native';
+import { Alert, FlatList, Platform, Pressable, ScrollView, Switch, TextInput, useWindowDimensions, View } from 'react-native';
 import { DefaultGradePicker } from '../components/DefaultGradePicker';
 import { KeyboardView } from '../components/KeyboardView';
 import { Button, Card, Chip, Field, styles, Text } from '../components/ui';
 import {
   deleteCategory,
+  deleteSpelling,
   deleteTerm,
   listProducts,
   saveCategory,
   saveDocTypes,
   saveRecognitionConfig,
+  saveSpelling,
   saveTerm,
   setDefaultGrade,
 } from '../lib/api';
-import { useRole } from '../lib/auth';
+import { useAuth, useRole } from '../lib/auth';
 import { cached } from '../lib/offline';
-import { useRecognition } from '../lib/recognition';
+import { notifyRecognitionChanged, useRecognition } from '../lib/recognition';
 import { cleanText, patternText, UNITS } from '../lib/recognize';
-import { can } from '../lib/roles';
+import { can, isDesktopWeb } from '../lib/roles';
 import { colors, fs } from '../lib/theme';
 import type { Category, Product, RecognitionConfig, RecognitionMatchMode, SizeBox, Term, TermKind } from '../lib/types';
 
-type Tab = 'category' | TermKind;
+type Tab = 'category' | TermKind | 'spelling';
 const TABS: { key: Tab; label: string; one: string; hint: string }[] = [
   { key: 'category', label: 'Categories', one: 'category', hint: 'e.g. PLAT BESI, BESI BETON ULIR' },
   { key: 'grade', label: 'Grades', one: 'grade', hint: 'e.g. A, B, C' },
   { key: 'label', label: 'Labels', one: 'label', hint: 'Standard / spec, e.g. SS400, U-280, SCH40' },
   { key: 'brand', label: 'Brands', one: 'brand', hint: 'e.g. KP, AS-T, VM' },
   { key: 'mark', label: 'Marks', one: 'mark', hint: 'e.g. * (other quality), NS (non standard)' },
+  { key: 'spelling', label: 'Spellings', one: 'spelling alias', hint: 'e.g. PLT 15X4X8 KP -> item' },
 ];
 
 const MATCH_MODES: { key: RecognitionMatchMode; label: string; desc: string }[] = [
@@ -65,6 +68,13 @@ type Draft = {
   targetGradeId: string | null;
 };
 
+type SpellingDraft = {
+  originalSpelling: string | null;
+  spelling: string;
+  productId: string | null;
+  productFilter: string;
+};
+
 const emptyDraft = (unit = 'Pcs'): Draft => ({
   id: null,
   name: '',
@@ -77,12 +87,18 @@ const emptyDraft = (unit = 'Pcs'): Draft => ({
 
 /** Team Leader / Oversee: the lists & scanner rules items use. Everyone else can look. */
 export default function RecognitionScreen() {
-  const manage = can.manageProducts(useRole());
+  const role = useRole();
+  const { profile } = useAuth();
+  const manage = can.manageProducts(role);
+  const { width } = useWindowDimensions();
+  const showDesktopEditor = isDesktopWeb(Platform.OS, width) && can.webEditor(role, profile?.can_web_editor);
+  const isWide = Platform.OS === 'web' || width >= 860;
   const { data, config, docTypes, reload, error } = useRecognition();
   const [products, setProducts] = useState<Product[]>([]);
   const [tab, setTab] = useState<Tab>('category');
   const [search, setSearch] = useState('');
   const [draft, setDraft] = useState<Draft | null>(null);
+  const [spellingDraft, setSpellingDraft] = useState<SpellingDraft | null>(null);
   const [busy, setBusy] = useState(false);
 
   const [showRules, setShowRules] = useState(true);
@@ -91,6 +107,7 @@ export default function RecognitionScreen() {
   const [rulesBusy, setRulesBusy] = useState(false);
   const [docTypesText, setDocTypesText] = useState<string | null>(null);
   const [docBusy, setDocBusy] = useState(false);
+  const [liveStatus, setLiveStatus] = useState<string | null>(null);
 
   const activeRule = ruleDraft ?? config;
   const activeIgnoreText = ignoreText ?? config.ignore_words.join(', ');
@@ -131,13 +148,46 @@ export default function RecognitionScreen() {
 
   const info = TABS.find((t) => t.key === tab)!;
   const q = search.trim().toUpperCase();
-  const entries: (Category | Term)[] = (tab === 'category' ? data.categories : data.terms.filter((t) => t.kind === tab))
-    .filter((e) => !q || e.name.toUpperCase().includes(q) || (e.aliases ?? []).some((a) => a.toUpperCase().includes(q)))
-    .sort((a, b) => a.name.localeCompare(b.name));
+  const entries: (Category | Term)[] =
+    tab === 'spelling'
+      ? []
+      : (tab === 'category' ? data.categories : data.terms.filter((t) => t.kind === tab))
+          .filter((e) => !q || e.name.toUpperCase().includes(q) || (e.aliases ?? []).some((a) => a.toUpperCase().includes(q)))
+          .sort((a, b) => a.name.localeCompare(b.name));
+
+  const productById = useMemo(() => new Map(products.map((p) => [p.id, p])), [products]);
+  const spellingRows = data.spellings
+    .map(([spelling, productId]) => ({
+      spelling,
+      productId,
+      product: productById.get(productId) ?? null,
+    }))
+    .filter((row) => {
+      if (!q) return true;
+      return (
+        row.spelling.toUpperCase().includes(q) ||
+        (row.product?.name.toUpperCase().includes(q) ?? false) ||
+        (row.product?.barcode.toUpperCase().includes(q) ?? false)
+      );
+    })
+    .sort((a, b) => a.spelling.localeCompare(b.spelling));
+
+  const pickerProducts = useMemo(() => {
+    if (!spellingDraft) return [];
+    const words = spellingDraft.productFilter.trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return products
+      .filter(
+        (p) =>
+          p.is_active &&
+          words.every((w) => p.name.toLowerCase().includes(w) || p.barcode.toLowerCase().includes(w)),
+      )
+      .slice(0, 15);
+  }, [products, spellingDraft]);
 
   function edit(e: Category | Term) {
-    if (!manage) return;
+    if (!manage || tab === 'spelling') return;
     const c = tab === 'category' ? (e as Category) : null;
+    setSpellingDraft(null);
     setDraft({
       id: e.id,
       name: e.name,
@@ -153,13 +203,15 @@ export default function RecognitionScreen() {
     try {
       await setDefaultGrade(gradeId);
       await reload();
+      notifyRecognitionChanged();
+      setLiveStatus('Updated standard grade across all open screens.');
     } catch (e) {
       Alert.alert('Could not save the standard grade', (e as Error).message);
     }
   }
 
   async function save() {
-    if (!draft) return;
+    if (!draft || tab === 'spelling') return;
     setBusy(true);
     try {
       if (tab === 'category') {
@@ -186,8 +238,11 @@ export default function RecognitionScreen() {
           target_grade_id: tab === 'grade' ? null : draft.targetGradeId,
         });
       }
+      const savedName = draft.name;
       setDraft(null);
       await reload();
+      notifyRecognitionChanged();
+      setLiveStatus(`Live recognition updated: saved "${savedName}".`);
     } catch (e) {
       Alert.alert('Could not save', (e as Error).message);
     } finally {
@@ -195,10 +250,9 @@ export default function RecognitionScreen() {
     }
   }
 
-  function remove() {
-    if (!draft?.id) return;
-    const id = draft.id;
-    Alert.alert(`Delete ${draft.name}?`, 'It can only be deleted when no item uses it.', [
+  function removeById(id: string, name: string) {
+    if (tab === 'spelling') return;
+    Alert.alert(`Delete ${name}?`, 'It can only be deleted when no item uses it.', [
       { text: 'Cancel', style: 'cancel' },
       {
         text: 'Delete',
@@ -206,10 +260,66 @@ export default function RecognitionScreen() {
         onPress: async () => {
           try {
             await (tab === 'category' ? deleteCategory(id) : deleteTerm(id));
-            setDraft(null);
+            if (draft?.id === id) setDraft(null);
             await reload();
+            notifyRecognitionChanged();
+            setLiveStatus(`Removed "${name}" from recognition table.`);
           } catch (e) {
             Alert.alert('Could not delete', (e as Error).message);
+          }
+        },
+      },
+    ]);
+  }
+
+  function remove() {
+    if (!draft?.id) return;
+    removeById(draft.id, draft.name);
+  }
+
+  async function saveSpellingEntry() {
+    if (!spellingDraft) return;
+    const text = cleanText(spellingDraft.spelling);
+    if (!text) {
+      Alert.alert('Spelling required', 'Enter the paper / OCR spelling text.');
+      return;
+    }
+    if (!spellingDraft.productId) {
+      Alert.alert('Pick target item', 'Choose the catalog product this spelling maps to.');
+      return;
+    }
+    setBusy(true);
+    try {
+      if (spellingDraft.originalSpelling && cleanText(spellingDraft.originalSpelling) !== text) {
+        await deleteSpelling(spellingDraft.originalSpelling);
+      }
+      await saveSpelling(text, spellingDraft.productId);
+      setSpellingDraft(null);
+      await reload();
+      notifyRecognitionChanged();
+      setLiveStatus(`Saved spelling "${text}" live across scanners & data grid.`);
+    } catch (e) {
+      Alert.alert('Could not save spelling', (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function confirmDeleteSpelling(spelling: string) {
+    Alert.alert(`Delete spelling "${spelling}"?`, 'Paper lines matching this phrase will fall back to normal rules.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: async () => {
+          try {
+            await deleteSpelling(spelling);
+            if (spellingDraft?.originalSpelling === spelling) setSpellingDraft(null);
+            await reload();
+            notifyRecognitionChanged();
+            setLiveStatus(`Deleted spelling "${spelling}".`);
+          } catch (e) {
+            Alert.alert('Could not delete spelling', (e as Error).message);
           }
         },
       },
@@ -323,6 +433,83 @@ export default function RecognitionScreen() {
     </Card>
   );
 
+  const spellingEditor = tab === 'spelling' && spellingDraft && (
+    <Card style={{ gap: 10, borderColor: colors.primary }}>
+      <Text style={styles.title}>
+        {spellingDraft.originalSpelling ? `Edit Spelling: ${spellingDraft.originalSpelling}` : 'New Custom Spelling Alias'}
+      </Text>
+      <Field
+        label="Paper / OCR spelling phrase"
+        value={spellingDraft.spelling}
+        onChangeText={(spelling) => setSpellingDraft({ ...spellingDraft, spelling })}
+        autoCapitalize="characters"
+        placeholder="e.g. PLT 15X4X8 KP NS"
+      />
+      <Field
+        label="Filter target catalog item"
+        value={spellingDraft.productFilter}
+        onChangeText={(productFilter) => setSpellingDraft({ ...spellingDraft, productFilter })}
+        placeholder="Type barcode or item keywords..."
+      />
+      {spellingDraft.productId && (
+        <View style={{ backgroundColor: colors.primarySoft, borderRadius: 8, padding: 8 }}>
+          <Text style={{ color: colors.primary, fontWeight: '700' }}>
+            Target: {productById.get(spellingDraft.productId)?.name ?? spellingDraft.productId}
+          </Text>
+        </View>
+      )}
+      <View style={{ maxHeight: 200, borderWidth: 1, borderColor: colors.border, borderRadius: 8 }}>
+        <ScrollView nestedScrollEnabled style={{ padding: 6 }}>
+          {pickerProducts.map((p) => {
+            const active = spellingDraft.productId === p.id;
+            return (
+              <Pressable
+                key={p.id}
+                onPress={() => setSpellingDraft({ ...spellingDraft, productId: p.id })}
+                style={{
+                  paddingVertical: 8,
+                  paddingHorizontal: 8,
+                  borderRadius: 6,
+                  backgroundColor: active ? colors.primarySoft : 'transparent',
+                }}
+              >
+                <Text style={{ color: active ? colors.primary : colors.text, fontWeight: '700' }}>{p.name}</Text>
+                <Text style={styles.muted}>
+                  {p.barcode} · {p.unit}
+                </Text>
+              </Pressable>
+            );
+          })}
+          {!pickerProducts.length && <Text style={styles.muted}>No active items match that filter.</Text>}
+        </ScrollView>
+      </View>
+      <View style={styles.row}>
+        <Button
+          title="Save Spelling"
+          style={{ flex: 1 }}
+          onPress={saveSpellingEntry}
+          loading={busy}
+          disabled={!spellingDraft.spelling.trim() || !spellingDraft.productId}
+        />
+        <Button
+          title="Cancel"
+          variant="outline"
+          color={colors.muted}
+          style={{ flex: 1 }}
+          onPress={() => setSpellingDraft(null)}
+        />
+      </View>
+      {spellingDraft.originalSpelling && (
+        <Button
+          title="Delete Spelling"
+          variant="outline"
+          color={colors.out}
+          onPress={() => confirmDeleteSpelling(spellingDraft.originalSpelling!)}
+        />
+      )}
+    </Card>
+  );
+
   async function saveRules() {
     setRulesBusy(true);
     try {
@@ -341,6 +528,8 @@ export default function RecognitionScreen() {
       setRuleDraft(null);
       setIgnoreText(null);
       await reload();
+      notifyRecognitionChanged();
+      setLiveStatus('Scanner & recognition rules updated live across open screens.');
       Alert.alert('Saved', 'Scanner & recognition rules updated for the whole team.');
     } catch (e) {
       Alert.alert('Could not save rules', (e as Error).message);
@@ -359,6 +548,8 @@ export default function RecognitionScreen() {
       await saveDocTypes(parsedDocTypes);
       setDocTypesText(null);
       await reload();
+      notifyRecognitionChanged();
+      setLiveStatus(`Document types updated live: ${parsedDocTypes.join(', ')}`);
       Alert.alert('Saved', `Document types updated: ${parsedDocTypes.join(', ')}`);
     } catch (e) {
       Alert.alert('Could not save document types', (e as Error).message);
@@ -367,16 +558,40 @@ export default function RecognitionScreen() {
     }
   }
 
+  type ListRow =
+    | { kind: 'entry'; entry: Category | Term }
+    | { kind: 'spelling'; spelling: string; productId: string; product: Product | null };
+
+  const visibleListData: ListRow[] =
+    !isWide && (draft || spellingDraft)
+      ? []
+      : tab === 'spelling'
+        ? spellingRows.map((s) => ({ kind: 'spelling' as const, ...s }))
+        : entries.map((entry) => ({ kind: 'entry' as const, entry }));
+
   return (
     <KeyboardView style={styles.screen}>
     <FlatList
       style={{ flex: 1 }}
       contentContainerStyle={[styles.pad, { paddingBottom: 40 }]}
       keyboardShouldPersistTaps="handled"
-      data={draft ? [] : entries}
-      keyExtractor={(e) => e.id}
+      data={visibleListData}
+      keyExtractor={(row) => (row.kind === 'spelling' ? `sp:${row.spelling}` : `en:${row.entry.id}`)}
       ListHeaderComponent={
         <View style={{ gap: 12 }}>
+          {showDesktopEditor && (
+            <Card style={{ borderColor: colors.primary, gap: 8 }}>
+              <View style={[styles.row, { justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap' }]}>
+                <View style={{ flex: 1, minWidth: 260 }}>
+                  <Text style={styles.title}>Desktop Bulk Editor Available</Text>
+                  <Text style={styles.muted}>
+                    Edit Categories, Terms, noisy OCR Aliases, and Product Weights in full-width spreadsheet tables.
+                  </Text>
+                </View>
+                <Button title="Open Desktop Bulk Editor →" onPress={() => router.push('/web-editor')} />
+              </View>
+            </Card>
+          )}
           <Card style={{ gap: 10 }}>
             <View style={[styles.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
               <View style={{ flex: 1 }}>
@@ -506,22 +721,32 @@ export default function RecognitionScreen() {
           </Card>
 
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-            {TABS.map((t) => (
-              <Chip
-                key={t.key}
-                label={`${t.label} ${t.key === 'category' ? data.categories.length : data.terms.filter((x) => x.kind === t.key).length}`}
-                active={tab === t.key}
-                onPress={() => {
-                  setTab(t.key);
-                  setDraft(null);
-                  setSearch('');
-                }}
-              />
-            ))}
+            {TABS.map((t) => {
+              const tabCount =
+                t.key === 'category'
+                  ? data.categories.length
+                  : t.key === 'spelling'
+                    ? data.spellings.length
+                    : data.terms.filter((x) => x.kind === t.key).length;
+              return (
+                <Chip
+                  key={t.key}
+                  label={`${t.label} ${tabCount}`}
+                  active={tab === t.key}
+                  onPress={() => {
+                    setTab(t.key);
+                    setDraft(null);
+                    setSpellingDraft(null);
+                    setSearch('');
+                  }}
+                />
+              );
+            })}
           </ScrollView>
           <Text style={styles.muted}>
-            Items are named from these lists: Category Grade · Labels · Size · Brand Mark. Other spellings help the
-            camera and the Excel import recognise paperwork. A category, label, brand or mark can assign a grade.
+            {tab === 'spelling'
+              ? 'Custom paper or OCR spellings map straight to an exact catalog item. Add, edit, or delete mappings live without touching product records.'
+              : 'Items are named from these lists: Category Grade · Labels · Size · Brand Mark. Other spellings help the camera and the Excel import recognise paperwork. A category, label, brand or mark can assign a grade.'}
           </Text>
           {tab === 'grade' && (
             <Card>
@@ -533,9 +758,15 @@ export default function RecognitionScreen() {
               />
             </Card>
           )}
+          {liveStatus && (
+            <Card style={{ borderColor: colors.in, padding: 10 }}>
+              <Text style={{ color: colors.in, fontWeight: '700' }}>{liveStatus}</Text>
+            </Card>
+          )}
           {error && <Text style={{ color: colors.out }}>{error}</Text>}
           {editor}
-          {!draft && (
+          {spellingEditor}
+          {(isWide || (!draft && !spellingDraft)) && (
             <View style={styles.row}>
               <TextInput
                 style={[styles.input, { flex: 1 }]}
@@ -545,13 +776,71 @@ export default function RecognitionScreen() {
                 onChangeText={setSearch}
                 autoCapitalize="characters"
               />
-              {manage && <Button title="+ Add" onPress={() => setDraft(emptyDraft())} />}
+              {manage && (
+                <Button
+                  title="+ Add"
+                  onPress={() => {
+                    if (tab === 'spelling') {
+                      setDraft(null);
+                      setSpellingDraft({
+                        originalSpelling: null,
+                        spelling: search.trim(),
+                        productId: null,
+                        productFilter: '',
+                      });
+                    } else {
+                      setSpellingDraft(null);
+                      setDraft(emptyDraft());
+                    }
+                  }}
+                />
+              )}
             </View>
           )}
         </View>
       }
-      ListEmptyComponent={draft ? undefined : <Text style={styles.empty}>Nothing here yet.</Text>}
-      renderItem={({ item }) => {
+      ListEmptyComponent={
+        !isWide && (draft || spellingDraft) ? undefined : <Text style={styles.empty}>Nothing here yet.</Text>
+      }
+      renderItem={({ item: row }) => {
+        if (row.kind === 'spelling') {
+          return (
+            <Card style={{ gap: 6 }}>
+              <View style={[styles.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
+                <View style={{ flex: 1, gap: 2 }}>
+                  <Text style={styles.title}>{row.spelling}</Text>
+                  <Text style={{ color: colors.text }}>
+                    → {row.product ? `${row.product.name} (${row.product.barcode})` : `Product ID: ${row.productId}`}
+                  </Text>
+                </View>
+                {manage && (
+                  <View style={[styles.row, { gap: 6 }]}>
+                    <Chip
+                      label="Edit"
+                      active={spellingDraft?.originalSpelling === row.spelling}
+                      onPress={() =>
+                        setSpellingDraft({
+                          originalSpelling: row.spelling,
+                          spelling: row.spelling,
+                          productId: row.productId,
+                          productFilter: row.product?.name ?? '',
+                        })
+                      }
+                    />
+                    <Chip
+                      label="Del"
+                      active={false}
+                      color={colors.out}
+                      onPress={() => confirmDeleteSpelling(row.spelling)}
+                    />
+                  </View>
+                )}
+              </View>
+            </Card>
+          );
+        }
+
+        const item = row.entry;
         const c = tab === 'category' ? (item as Category) : null;
         const t = c ? null : (item as Term);
         const n = counts.get(item.id) ?? 0;
@@ -560,11 +849,17 @@ export default function RecognitionScreen() {
             onPress={() => edit(item)}
             style={({ pressed }) => [styles.card, pressed && manage && { opacity: 0.7 }]}
           >
-            <View style={[styles.row, { justifyContent: 'space-between' }]}>
+            <View style={[styles.row, { justifyContent: 'space-between', alignItems: 'center' }]}>
               <Text style={[styles.title, { flex: 1 }]}>{item.name}</Text>
               <Text style={styles.muted}>
                 {n} item{n === 1 ? '' : 's'}
               </Text>
+              {manage && (
+                <View style={[styles.row, { gap: 6 }]}>
+                  <Chip label="Edit" active={draft?.id === item.id} onPress={() => edit(item)} />
+                  <Chip label="Del" active={false} color={colors.out} onPress={() => removeById(item.id, item.name)} />
+                </View>
+              )}
             </View>
             {!!item.aliases?.length && <Text style={styles.muted}>Also: {item.aliases.join(', ')}</Text>}
             {item.target_grade_id && (

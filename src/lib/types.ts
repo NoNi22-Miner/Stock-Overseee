@@ -15,6 +15,7 @@ export type Product = {
   name: string;
   unit: string;
   min_stock: number;
+  weight_kg?: number | null;
   is_active: boolean;
   category_id: string | null;
   /** Built from parts (Recognition Table); the name is then made by the database. */
@@ -60,6 +61,8 @@ export type StockRow = {
   product_name: string;
   unit: string;
   min_stock: number;
+  weight_kg?: number | null;
+  effective_weight_kg?: number;
   location_id: string;
   location_code: string;
   location_name: string;
@@ -197,6 +200,7 @@ export type TeamMember = {
   role: import('./roles').Role;
   is_active: boolean;
   can_transfer: boolean;
+  can_web_editor?: boolean;
   last_seen_at: string | null;
   online: boolean;
   created_at: string;
@@ -300,4 +304,114 @@ export type DailyMovementTrend = {
   total_moves: number;
 };
 
+export type DeleteProductResult = {
+  ok: boolean;
+  id: string;
+  name: string;
+  deleted: boolean;
+  deactivated: boolean;
+  reason?: string;
+};
 
+export type BatchDeleteProductsResult = {
+  deleted_count: number;
+  deactivated_count: number;
+  deleted_ids: string[];
+  deactivated_ids: string[];
+};
+
+export type ExtractedCustomerRow = {
+  customer_key: string;
+  customer_name: string;
+  in_overcam: boolean;
+  in_stock_oversee: boolean;
+  overcam_jobs_count: number;
+  muat_count: number;
+  bongkar_count: number;
+  oversee_moves_count: number;
+  in_moves_count: number;
+  out_moves_count: number;
+  adjust_moves_count: number;
+  total_in_qty: number;
+  total_out_qty: number;
+  shortage_count: number;
+  containers: string[];
+  truck_plates: string[];
+  locations: string[];
+  doc_refs: string[];
+  first_seen_at: string;
+  last_seen_at: string;
+};
+
+export type LabelBulkOp = 'replace' | 'add' | 'remove';
+
+export type BulkProductUpdateInput = {
+  id: string;
+  barcode?: string;
+  unit?: string;
+  min_stock?: number;
+  is_active?: boolean;
+  weight_kg?: number | null;
+  clear_weight?: boolean;
+  apply_weight_to_family?: boolean;
+  category_id?: string | null;
+  grade_id?: string | null;
+  clear_grade?: boolean;
+  brand_id?: string | null;
+  clear_brand?: boolean;
+  label_ids?: string[];
+  label_op?: LabelBulkOp;
+  mark_ids?: string[];
+  size?: string[];
+  grade_note?: string | null;
+};
+
+export type BulkUpdateProductsResult = {
+  updated_count: number;
+  family_propagated_count: number;
+  updated_ids: string[];
+};
+
+export type BulkCategoryInput = {
+  id?: string | null;
+  name: string;
+  aliases: string[];
+  size_pattern: SizeBox[];
+  default_unit: string;
+  target_grade_id: string | null;
+};
+
+export type BulkTermInput = {
+  id?: string | null;
+  kind: TermKind;
+  name: string;
+  aliases: string[];
+  meaning: string | null;
+  target_grade_id: string | null;
+};
+
+export type BulkAliasInput = {
+  original_spelling?: string | null;
+  spelling: string;
+  product_id: string;
+};
+
+export type BulkUpsertRecognitionPayload = {
+  categories?: BulkCategoryInput[];
+  delete_category_ids?: string[];
+  terms?: BulkTermInput[];
+  delete_term_ids?: string[];
+  aliases?: BulkAliasInput[];
+  delete_spellings?: string[];
+  config?: RecognitionConfig;
+  doc_types?: string[];
+};
+
+export type BulkUpsertRecognitionResult = {
+  categories_saved: number;
+  categories_deleted: number;
+  terms_saved: number;
+  terms_deleted: number;
+  aliases_saved: number;
+  aliases_deleted: number;
+};

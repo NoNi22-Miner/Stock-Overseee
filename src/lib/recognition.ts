@@ -71,6 +71,13 @@ async function fetchRecognition(): Promise<RecognitionData> {
   };
 }
 
+const recognitionListeners = new Set<() => void>();
+
+/** Notifies every mounted screen using `useRecognition()` to refresh live from the server. */
+export function notifyRecognitionChanged() {
+  recognitionListeners.forEach((cb) => cb());
+}
+
 /** Loads the lists (from the server, or the copy on this phone when offline). */
 export function useRecognition() {
   const [data, setData] = useState<RecognitionData>(EMPTY);
@@ -103,10 +110,15 @@ export function useRecognition() {
         setLocal(pending.map((s) => [s.spelling, s.product_id]));
       })
       .catch((e) => alive && setError((e as Error).message));
+    const onChange = () => {
+      if (alive) reload().catch(() => {});
+    };
+    recognitionListeners.add(onChange);
     return () => {
       alive = false;
+      recognitionListeners.delete(onChange);
     };
-  }, []);
+  }, [reload]);
 
   const config: RecognitionConfig = useMemo(() => normalizeRecognitionConfig(data.config), [data.config]);
   const docTypes: string[] = useMemo(() => normalizeDocTypes(data.docTypes), [data.docTypes]);

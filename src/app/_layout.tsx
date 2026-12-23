@@ -71,6 +71,9 @@ function RootStack() {
           <Stack.Screen name="import" options={{ title: 'Import & Stock Opname' }} />
           <Stack.Screen name="export" options={{ title: 'Import & Export (CSO)' }} />
           <Stack.Screen name="journal" options={{ title: 'Daily Journal' }} />
+          <Stack.Screen name="paper-entry" options={{ title: 'Batch Paper Entry' }} />
+          <Stack.Screen name="customers" options={{ title: 'Customer List' }} />
+          <Stack.Screen name="web-editor" options={{ title: 'Desktop Bulk Editor', headerShown: false }} />
           <Stack.Screen name="transfer/[id]" options={{ title: 'Transfer' }} />
           <Stack.Screen name="queue" options={{ title: 'Waiting to sync' }} />
           <Stack.Screen name="shortages" options={{ title: 'Consolidation' }} />

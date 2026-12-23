@@ -3,12 +3,19 @@ import { FunctionsHttpError } from '@supabase/supabase-js';
 import type { Role } from './roles';
 import type { TeamTheme } from './theme';
 import type {
+  AppNotification,
+  BatchDeleteProductsResult,
+  BulkProductUpdateInput,
+  BulkUpdateProductsResult,
+  BulkUpsertRecognitionPayload,
+  BulkUpsertRecognitionResult,
   Category,
   DailyJournalRow,
   DailyMovementTrend,
+  DeleteProductResult,
   DriveMediaCategory,
   DriveMediaPhase,
-  Term,
+  ExtractedCustomerRow,
   Location,
   LocationKind,
   MovementKind,
@@ -18,12 +25,13 @@ import type {
   ShortageStatus,
   StockRow,
   StockShortageRow,
-  AppNotification,
   Team,
   TeamMember,
+  Term,
   Transfer,
 } from './types';
 import type { JournalDirection } from './journalCode';
+import { extractCustomersFromJournalRows } from './customerExport';
 
 function check<T>(res: { data: T | null; error: { message: string } | null }): T {
   if (res.error) throw new Error(res.error.message);
@@ -64,10 +72,30 @@ export async function setLocationAliases(id: string, aliases: string[]) {
   check(await supabase.from('locations').update({ aliases }).eq('id', id));
 }
 
+export async function updateLocation(
+  id: string,
+  patch: { name?: string; kind?: LocationKind; is_active?: boolean; aliases?: string[] },
+) {
+  const row: Record<string, unknown> = {};
+  if (patch.name !== undefined) row.name = patch.name.trim();
+  if (patch.kind !== undefined) row.kind = patch.kind;
+  if (patch.is_active !== undefined) row.is_active = patch.is_active;
+  if (patch.aliases !== undefined) row.aliases = patch.aliases;
+  check(await supabase.from('locations').update(row).eq('id', id));
+}
+
 // Products --------------------------------------------------------------------
 
 const PRODUCT_COLS =
-  'id, barcode, name, unit, min_stock, is_active, category_id, structured, grade_id, brand_id, label_ids, mark_ids, size, grade_note';
+  'id, barcode, name, unit, min_stock, weight_kg, is_active, category_id, structured, grade_id, brand_id, label_ids, mark_ids, size, grade_note';
+
+function normalizeProduct(p: Product): Product {
+  return {
+    ...p,
+    min_stock: Number(p.min_stock ?? 0),
+    weight_kg: p.weight_kg == null ? null : Number(p.weight_kg),
+  };
+}
 
 /** Reads every row of a query, 1000 at a time (the server's page limit). */
 async function allRows<T>(
@@ -83,19 +111,21 @@ async function allRows<T>(
 
 export async function listProducts(search = ''): Promise<Product[]> {
   const s = search.trim();
-    return allRows<Product>((from, to) => {
+  const rows = await allRows<Product>((from, to) => {
     let q = supabase.from('products').select(PRODUCT_COLS).order('name').order('id').range(from, to);
     if (s) q = q.or(`name.ilike.%${escapeLike(s)}%,barcode.ilike.%${escapeLike(s)}%`);
     return q;
   });
+  return rows.map(normalizeProduct);
 }
 
 export async function getProduct(id: string): Promise<Product> {
-  return check(await supabase.from('products').select(PRODUCT_COLS).eq('id', id).single());
+  return normalizeProduct(check(await supabase.from('products').select(PRODUCT_COLS).eq('id', id).single()));
 }
 
 export async function findProductByBarcode(barcode: string): Promise<Product | null> {
-  return check(await supabase.from('products').select(PRODUCT_COLS).eq('barcode', barcode.trim()).maybeSingle());
+  const row = check(await supabase.from('products').select(PRODUCT_COLS).eq('barcode', barcode.trim()).maybeSingle());
+  return row ? normalizeProduct(row) : null;
 }
 
 export type ProductInput = Omit<Product, 'id'>;
@@ -107,6 +137,7 @@ export async function saveProduct(id: string | null, input: ProductInput): Promi
     name: input.name.trim() || 'item',
     unit: input.unit,
     min_stock: input.min_stock,
+    ...('weight_kg' in input ? { weight_kg: input.weight_kg ?? null } : {}),
     is_active: input.is_active,
     category_id: input.category_id,
     structured: input.structured,
@@ -130,13 +161,56 @@ export async function saveProduct(id: string | null, input: ProductInput): Promi
         : 'Another item already uses this code / barcode.',
     );
   }
-  return check(res);
+  return normalizeProduct(check(res));
+}
+
+export async function quickUpdateProduct(
+  id: string,
+  patch: {
+    barcode?: string;
+    name?: string;
+    unit?: string;
+    min_stock?: number;
+    weight_kg?: number | null;
+    is_active?: boolean;
+    grade_note?: string | null;
+  },
+): Promise<Product> {
+  const row: Record<string, unknown> = {};
+  if (patch.barcode !== undefined) row.barcode = patch.barcode.trim() || null;
+  if (patch.name !== undefined) row.name = patch.name.trim() || 'item';
+  if (patch.unit !== undefined) row.unit = patch.unit;
+  if (patch.min_stock !== undefined) row.min_stock = patch.min_stock;
+  if (patch.weight_kg !== undefined) row.weight_kg = patch.weight_kg;
+  if (patch.is_active !== undefined) row.is_active = patch.is_active;
+  if (patch.grade_note !== undefined) row.grade_note = patch.grade_note?.trim() || null;
+  const res = await supabase.from('products').update(row).eq('id', id).select(PRODUCT_COLS).single();
+  if (res.error?.code === '23505') {
+    throw new Error(
+      res.error.message.startsWith('This item already exists')
+        ? res.error.message
+        : 'Another item already uses this code / barcode.',
+    );
+  }
+  return normalizeProduct(check(res));
+}
+
+export async function deleteProduct(productId: string): Promise<DeleteProductResult> {
+  const { data, error } = await supabase.rpc('delete_product', { p_product_id: productId });
+  if (error) throw new Error(error.message);
+  return data as DeleteProductResult;
+}
+
+export async function deleteProducts(productIds: string[]): Promise<BatchDeleteProductsResult> {
+  const { data, error } = await supabase.rpc('delete_products', { p_product_ids: productIds });
+  if (error) throw new Error(error.message);
+  return data as BatchDeleteProductsResult;
 }
 
 // Stock -----------------------------------------------------------------------
 
 const STOCK_COLS =
-  'product_id, barcode, product_name, unit, min_stock, location_id, location_code, location_name, qty, is_low';
+  'product_id, barcode, product_name, unit, min_stock, weight_kg, effective_weight_kg, location_id, location_code, location_name, qty, is_low';
 
 export async function stockAtLocation(locationId: string, search = ''): Promise<StockRow[]> {
   const s = search.trim();
@@ -347,6 +421,7 @@ type ManageUserBody =
       role: Role;
       password: string;
       can_transfer: boolean;
+      can_web_editor?: boolean;
       all_locations: boolean;
       location_ids: string[];
     }
@@ -359,6 +434,7 @@ type ManageUserBody =
       role?: Role;
       is_active?: boolean;
       can_transfer?: boolean;
+      can_web_editor?: boolean;
       all_locations?: boolean;
       location_ids?: string[];
     }
@@ -382,7 +458,20 @@ export async function manageUser(body: ManageUserBody): Promise<{ ok: true; id?:
 // Helpers ---------------------------------------------------------------------
 
 function normalizeStock(r: StockRow): StockRow {
-  return { ...r, qty: Number(r.qty), min_stock: Number(r.min_stock) };
+  return {
+    ...r,
+    qty: Number(r.qty),
+    min_stock: Number(r.min_stock),
+    weight_kg: r.weight_kg == null ? null : Number(r.weight_kg),
+    effective_weight_kg:
+      r.effective_weight_kg != null
+        ? Number(r.effective_weight_kg)
+        : r.weight_kg != null
+          ? Number(r.weight_kg)
+          : r.unit?.trim().toUpperCase() === 'KG'
+            ? 1
+            : 0,
+  };
 }
 
 // Keep user text from breaking PostgREST's or() filter syntax.
@@ -550,6 +639,11 @@ export async function saveSpelling(spelling: string, productId: string) {
   if (error) throw new Error(error.message);
 }
 
+export async function deleteSpelling(spelling: string) {
+  const { error } = await supabase.from('product_aliases').delete().eq('spelling', spelling);
+  if (error) throw new Error(error.message);
+}
+
 export type ImportItem = {
   category: string;
   grade?: string | null;
@@ -559,6 +653,7 @@ export type ImportItem = {
   marks: string[];
   unit: string;
   min_stock?: number;
+  weight_kg?: number | null;
   barcode?: string | null;
   /** Opening on-hand quantity. Blank or 0 does not change stock. */
   qty?: number | null;
@@ -1008,3 +1103,73 @@ export async function uploadPhotoToOwnerDrive(input: {
   }
   return data;
 }
+
+export async function listExtractedCustomers(opts: {
+  fromIso?: string | null;
+  toIso?: string | null;
+  locationId?: string | null;
+} = {}): Promise<ExtractedCustomerRow[]> {
+  const { data, error } = await supabase.rpc('list_extracted_customers', {
+    p_from: opts.fromIso ?? null,
+    p_to: opts.toIso ?? null,
+    p_location_id: opts.locationId ?? null,
+  });
+  if (error) {
+    // Graceful fallback only if migration is not yet applied on target DB.
+    if (/could not find the function|list_extracted_customers|does not exist/i.test(error.message)) {
+      const dj = await listAllDailyJournal({
+        fromIso: opts.fromIso ?? null,
+        toIso: opts.toIso ?? null,
+        locationId: opts.locationId ?? null,
+      });
+      return extractCustomersFromJournalRows(dj);
+    }
+    throw new Error(error.message);
+  }
+  return ((data ?? []) as ExtractedCustomerRow[]).map((r) => ({
+    ...r,
+    overcam_jobs_count: Number(r.overcam_jobs_count ?? 0),
+    muat_count: Number(r.muat_count ?? 0),
+    bongkar_count: Number(r.bongkar_count ?? 0),
+    oversee_moves_count: Number(r.oversee_moves_count ?? 0),
+    in_moves_count: Number(r.in_moves_count ?? 0),
+    out_moves_count: Number(r.out_moves_count ?? 0),
+    adjust_moves_count: Number(r.adjust_moves_count ?? 0),
+    total_in_qty: Number(r.total_in_qty ?? 0),
+    total_out_qty: Number(r.total_out_qty ?? 0),
+    shortage_count: Number(r.shortage_count ?? 0),
+    containers: Array.isArray(r.containers) ? r.containers : [],
+    truck_plates: Array.isArray(r.truck_plates) ? r.truck_plates : [],
+    locations: Array.isArray(r.locations) ? r.locations : [],
+    doc_refs: Array.isArray(r.doc_refs) ? r.doc_refs : [],
+  }));
+}
+
+// Desktop Web Editor Bulk Operations ---------------------------------------------
+
+export async function canUseWebEditor(): Promise<boolean> {
+  const { data, error } = await supabase.rpc('can_use_web_editor');
+  if (error) return false;
+  return Boolean(data);
+}
+
+export async function bulkUpdateProducts(
+  updates: BulkProductUpdateInput[],
+): Promise<BulkUpdateProductsResult> {
+  const { data, error } = await supabase.rpc('bulk_update_products', {
+    p_updates: updates,
+  });
+  if (error) throw new Error(error.message);
+  return data as BulkUpdateProductsResult;
+}
+
+export async function bulkUpsertRecognition(
+  payload: BulkUpsertRecognitionPayload,
+): Promise<BulkUpsertRecognitionResult> {
+  const { data, error } = await supabase.rpc('bulk_upsert_recognition', {
+    p_payload: payload,
+  });
+  if (error) throw new Error(error.message);
+  return data as BulkUpsertRecognitionResult;
+}
+

@@ -1,12 +1,20 @@
 import { router, Stack, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, Alert, Pressable, Switch, TextInput, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, Switch, TextInput, View } from 'react-native';
 import { BarcodeScanner } from '../../components/BarcodeScanner';
 import { HistoryItem } from '../../components/HistoryList';
 import { KeyboardScrollView } from '../../components/KeyboardView';
 import { PartChips, type ChipOption } from '../../components/PartChips';
 import { Button, Card, Chip, Field, styles, Text } from '../../components/ui';
-import { formatQty, getProduct, listHistory, listProducts, saveProduct, stockForProducts } from '../../lib/api';
+import {
+  deleteProduct,
+  formatQty,
+  getProduct,
+  listHistory,
+  listProducts,
+  saveProduct,
+  stockForProducts,
+} from '../../lib/api';
 import { useRole } from '../../lib/auth';
 import { defaultGradeTerm, gradeList, gradeName, gradeVersions, mappedGradeId } from '../../lib/grades';
 import { cached } from '../../lib/offline';
@@ -40,6 +48,7 @@ export default function ProductScreen() {
   const [unit, setUnit] = useState('Pcs');
   const [unitTouched, setUnitTouched] = useState(false);
   const [minStock, setMinStock] = useState('0');
+  const [weightKg, setWeightKg] = useState('');
   const [active, setActive] = useState(true);
   const [notUnderstood, setNotUnderstood] = useState<string[]>([]);
   /** Show all categories again (after one is picked only that one is shown). */
@@ -54,6 +63,7 @@ export default function ProductScreen() {
   const [history, setHistory] = useState<MovementRow[]>([]);
   const [camera, setCamera] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [deleting, setDeleting] = useState(false);
   /** The item as it was loaded (to see which parts changed). */
   const [loaded, setLoaded] = useState<Product | null>(null);
 
@@ -120,6 +130,7 @@ export default function ProductScreen() {
         setUnit(p.unit);
         setUnitTouched(true);
         setMinStock(formatQty(Number(p.min_stock)));
+        setWeightKg(p.weight_kg != null ? String(p.weight_kg) : '');
         setActive(p.is_active);
         setStock(s);
         setFamilyStock(s);
@@ -244,12 +255,17 @@ export default function ProductScreen() {
   const followers = partsChanged ? siblings : [];
 
   const minNum = Number(minStock.replace(',', '.'));
+  const rawWeight = weightKg.trim().replace(',', '.');
+  const parsedWeight = rawWeight ? Number(rawWeight) : null;
   let problem: string | null = null;
   if (structured && !categoryId) problem = 'Pick a category';
   else if (structured && missing.length) problem = `Fill in: ${missing.join(', ')}`;
   else if (!structured && !plainName.trim()) problem = 'Type a name';
   else if (duplicate) problem = 'This item already exists';
   else if (!(minNum >= 0)) problem = 'Min stock must be 0 or more';
+  else if (rawWeight && (parsedWeight == null || !Number.isFinite(parsedWeight) || parsedWeight < 0)) {
+    problem = 'Weight / Unit (KG) must be 0 or more';
+  }
 
   async function addSibling() {
     if (!loaded?.structured || !addGradeId) return;
@@ -295,6 +311,7 @@ export default function ProductScreen() {
         name: preview,
         unit,
         min_stock: minNum,
+        weight_kg: parsedWeight,
         is_active: active,
         category_id: categoryId,
         structured,
@@ -330,6 +347,38 @@ export default function ProductScreen() {
     } finally {
       setSaving(false);
     }
+  }
+
+  function removeItem() {
+    if (isNew || !editable) return;
+    Alert.alert(
+      'Delete or Archive item?',
+      'If this item has zero stock movements, transfers, or shortage records, it will be permanently deleted. If history exists, it will be marked inactive (archived) to protect ledger records.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Delete / Archive',
+          style: 'destructive',
+          onPress: async () => {
+            setDeleting(true);
+            try {
+              const res = await deleteProduct(params.id);
+              Alert.alert(
+                res.deleted ? 'Item deleted' : 'Item archived',
+                res.deleted
+                  ? `"${res.name}" had no history and was permanently removed.`
+                  : `"${res.name}" has historical ledger entries, so it was deactivated (archived) instead of deleting.`,
+              );
+              router.back();
+            } catch (e) {
+              Alert.alert('Could not delete item', (e as Error).message);
+            } finally {
+              setDeleting(false);
+            }
+          },
+        },
+      ],
+    );
   }
 
   if (loading) {
@@ -616,6 +665,16 @@ export default function ProductScreen() {
             editable={editable}
           />
         </View>
+        <View style={{ flex: 1 }}>
+          <Field
+            label="Weight / Unit (KG)"
+            value={weightKg}
+            onChangeText={setWeightKg}
+            placeholder={unit === 'KG' ? '1' : 'e.g. 62.8'}
+            keyboardType="decimal-pad"
+            editable={editable}
+          />
+        </View>
       </View>
       <View style={[styles.row, { alignItems: 'flex-end' }]}>
         <View style={{ flex: 1 }}>
@@ -628,7 +687,9 @@ export default function ProductScreen() {
             editable={editable}
           />
         </View>
-        {editable && <Button title="Scan" variant="outline" onPress={() => setCamera(true)} />}
+        {editable && Platform.OS !== 'web' && (
+          <Button title="Scan" variant="outline" onPress={() => setCamera(true)} />
+        )}
       </View>
       <View style={[styles.row, { justifyContent: 'space-between' }]}>
         <Text style={{ color: colors.text, fontSize: fs(16) }}>Active</Text>
@@ -644,6 +705,16 @@ export default function ProductScreen() {
             </Text>
           )}
           <Button title={isNew ? 'Create item' : 'Save changes'} onPress={save} loading={saving} disabled={!!problem} />
+          {!isNew && (
+            <Button
+              title="Delete / Archive item"
+              variant="outline"
+              color={colors.out}
+              loading={deleting}
+              disabled={saving || deleting}
+              onPress={removeItem}
+            />
+          )}
         </>
       )}
 

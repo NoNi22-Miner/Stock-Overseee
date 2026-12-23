@@ -107,12 +107,38 @@ export function formatPhotoCode(journalCode: string, phaseIndex1Based: number): 
   return `${cleanJournal}P${nn}`;
 }
 
-/** Extracts daily numeric sequence for an exact device/day prefix, stripping optional R<n> suffix. */
+/** Appends unbroken REV<n> token to a Job Code or Photo Code (e.g. "DJ261219STF0201P02REV1"). */
+export function formatRevisionCode(baseCode: string, revNo: number): string {
+  const n = Math.max(1, Math.floor(Number.isFinite(revNo) ? revNo : 1));
+  const stripped = sanitizeAlnumUpper(baseCode, 44).replace(/REV\d+$/, '') || 'DJ';
+  return `${stripped}REV${n}`;
+}
+
+/** Appends notarized [REV<n>] tag to an item or customer display name without stacking old REV tags. */
+export function formatRevisedName(name: string, revNo: number): string {
+  const n = Math.max(1, Math.floor(Number.isFinite(revNo) ? revNo : 1));
+  const stripped = (name ?? '').trim().replace(/\s*\[REV\d+\]$/i, '').trim() || 'Item';
+  return `${stripped} [REV${n}]`;
+}
+
+export function parseRevNumberFromCode(code: string | null | undefined): number {
+  const clean = sanitizeAlnumUpper(code, 64);
+  const m = clean.match(/REV(\d+)$/);
+  if (!m) return 0;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : 0;
+}
+
+/** Extracts daily numeric sequence for an exact device/day prefix, stripping optional R<n> or REV<n> suffix. */
 export function parseJournalSeq(journalCode: string | null | undefined, expectedPrefix: string): number {
   const code = sanitizeAlnumUpper(journalCode, 48);
   const prefix = sanitizeAlnumUpper(expectedPrefix, 40);
   if (!code || !prefix || !code.startsWith(prefix)) return 0;
-  const tail = code.slice(prefix.length).replace(/P\d+$/, '').replace(/R\d+$/, '');
+  const tail = code
+    .slice(prefix.length)
+    .replace(/REV\d+$/, '')
+    .replace(/P\d+$/, '')
+    .replace(/R\d+$/, '');
   if (!/^\d+$/.test(tail)) return 0;
   const n = Number(tail);
   return Number.isFinite(n) && n > 0 ? n : 0;
@@ -139,7 +165,7 @@ function compactFilenameSegment(raw: string | null | undefined, fallback: string
 
 /**
  * Formats Drive filename as:
- *   <NN>-<PhotoCode>-<IN|OUT|TRANSFER|ADJUST|JOURNAL>-<CustOrContainer>-<ShortItem>-<QtyUnit>.jpg
+ *   <NN>-<PhotoCode[REVn]>-<IN|OUT|TRANSFER|ADJUST|JOURNAL>-<CustOrContainer>-<ShortItem[REVn]>-<QtyUnit>.jpg
  */
 export function formatDrivePhotoFilename(opts: {
   index: number;
@@ -149,12 +175,16 @@ export function formatDrivePhotoFilename(opts: {
   itemOrPhase?: string | null;
   qty?: number | null;
   unit?: string | null;
+  revNo?: number | null;
 }): string {
   const nn = String(Math.max(1, Math.floor(opts.index))).padStart(2, '0');
-  const code = sanitizeAlnumUpper(opts.photoCode, 48) || `DJPHOTO${nn}`;
+  const rev = opts.revNo && opts.revNo > 0 ? Math.floor(opts.revNo) : 0;
+  const baseCode = sanitizeAlnumUpper(opts.photoCode, 48) || `DJPHOTO${nn}`;
+  const code = rev > 0 && !/REV\d+$/.test(baseCode) ? formatRevisionCode(baseCode, rev) : baseCode;
   const dir = opts.direction === 'IN' || opts.direction === 'OUT' ? opts.direction : opts.direction === 'TRANSFER' ? 'OUT' : opts.direction;
   const cust = compactFilenameSegment(opts.customerOrContainer, 'General', 24);
-  const item = compactFilenameSegment(opts.itemOrPhase, 'Photo', 28);
+  const rawItem = compactFilenameSegment(opts.itemOrPhase, 'Photo', rev > 0 ? 22 : 28);
+  const item = rev > 0 && !new RegExp(`REV${rev}$`, 'i').test(rawItem) ? `${rawItem}REV${rev}` : rawItem;
   const qtyNum = opts.qty != null && Number.isFinite(Number(opts.qty)) && Number(opts.qty) > 0
     ? (Number.isInteger(Number(opts.qty))
         ? String(Number(opts.qty))
@@ -177,14 +207,19 @@ export function buildDriveSearchDescription(opts: {
   docType?: string | null;
   docNumber?: string | null;
   note?: string | null;
+  revNo?: number | null;
+  revReason?: string | null;
+  revisedBy?: string | null;
 }): string {
   const qtyText =
     opts.qty != null && Number(opts.qty) > 0
       ? `${opts.qty}${opts.unit ? ` ${opts.unit}` : ''}`
       : '';
+  const rev = opts.revNo && opts.revNo > 0 ? Math.floor(opts.revNo) : 0;
   return [
     `PhotoCode: ${sanitizeAlnumUpper(opts.photoCode, 48)}`,
     `JournalCode: ${sanitizeAlnumUpper(opts.journalCode, 48)}`,
+    rev > 0 ? `Revision: REV${rev}` : '',
     opts.customerName?.trim() ? `Customer: ${opts.customerName.trim()}` : '',
     opts.containerNumber?.trim() ? `Container: ${opts.containerNumber.trim()}` : '',
     opts.truckPlate?.trim() ? `Plate: ${opts.truckPlate.trim()}` : '',
@@ -192,6 +227,8 @@ export function buildDriveSearchDescription(opts: {
     opts.docType?.trim() || opts.docNumber?.trim()
       ? `Doc: ${[opts.docType?.trim(), opts.docNumber?.trim()].filter(Boolean).join(' ')}`
       : '',
+    opts.revReason?.trim() ? `RevReason: ${opts.revReason.trim()}` : '',
+    opts.revisedBy?.trim() ? `RevisedBy: ${opts.revisedBy.trim()}` : '',
     opts.note?.trim() ? `Note: ${opts.note.trim()}` : '',
   ]
     .filter(Boolean)

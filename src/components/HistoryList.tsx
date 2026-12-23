@@ -1,6 +1,6 @@
 import { View } from 'react-native';
 import { formatQty } from '../lib/api';
-import { hasWebNote, stripWebNote } from '../lib/webNote';
+import { extractWebNoteKind, hasWebNote, stripWebNote } from '../lib/webNote';
 import { colors, fs, kindColor } from '../lib/theme';
 import type { MovementRow } from '../lib/types';
 import { styles, Text } from './ui';
@@ -30,6 +30,7 @@ export function HistoryItem({ item, showProduct = true }: { item: MovementRow; s
   const offlineDelayed =
     item.scanned_at && new Date(item.created_at).getTime() - new Date(item.scanned_at).getTime() > 60_000;
   const updatedViaWeb = hasWebNote(item.note);
+  const webKind = extractWebNoteKind(item.note) ?? (item.kind === 'IN' ? 'INPUT' : item.kind === 'OUT' ? 'OUTPUT' : item.kind);
   const cleanNote = stripWebNote(item.note);
   const partyLabel = [
     item.customer_name?.trim(),
@@ -82,7 +83,9 @@ export function HistoryItem({ item, showProduct = true }: { item: MovementRow; s
                 paddingVertical: 2,
               }}
             >
-              <Text style={{ color: '#1D4ED8', fontWeight: '700', fontSize: fs(10) }}>Updated with WEB</Text>
+              <Text style={{ color: '#1D4ED8', fontWeight: '700', fontSize: fs(10) }}>
+                Updated with WEB · {webKind}
+              </Text>
             </View>
           ) : null}
         </View>

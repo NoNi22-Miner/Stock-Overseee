@@ -16,6 +16,7 @@ export type Profile = {
   role: Role | null;
   is_active: boolean;
   can_transfer: boolean;
+  can_web_editor: boolean;
   team_id: string | null;
   username: string | null;
   all_locations: boolean;
@@ -96,7 +97,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const { data, error } = await supabase
       .from('profiles')
       .select(
-        'id, user_code, display_name, role, is_active, can_transfer, team_id, username, all_locations, notify_changes',
+        'id, user_code, display_name, role, is_active, can_transfer, can_web_editor, team_id, username, all_locations, notify_changes',
       )
       .eq('id', userId)
       .maybeSingle();

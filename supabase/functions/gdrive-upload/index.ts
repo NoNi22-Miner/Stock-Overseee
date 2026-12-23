@@ -7,6 +7,7 @@
 //   - Optional ALLOWED_ORIGINS allowlist for CORS tightening
 // Staff devices authenticate with their Supabase JWT and never see the Owner's Google tokens.
 import { createClient } from 'npm:@supabase/supabase-js@2';
+import { handleArchiveExData, handleNotarizeRevision, type DriveCtx } from './actions.ts';
 
 const BASE_CORS = {
   'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
@@ -258,6 +259,50 @@ Deno.serve(async (req) => {
     const sessionCheck = await verifyDeviceSession(jwt, profile);
     if (!sessionCheck.ok) {
       return json({ error: sessionCheck.error }, 403, corsHeaders);
+    }
+
+    const rawBody = (await req.clone().json().catch(() => ({}))) as Record<string, unknown>;
+    const action = typeof rawBody.action === 'string' ? rawBody.action.trim() : 'upload_photo';
+
+    if (action === 'archive_exdata' || action === 'notarize_revision') {
+      const ctx: DriveCtx = {
+        admin,
+        jwt,
+        profile,
+        isWeb: sessionCheck.isWeb,
+        corsHeaders,
+        json,
+        ensureChildFolder,
+        resolveCategoryFolder,
+        safeSegment,
+        getTeamDriveAccess: async (teamId: string) => {
+          const { data: conn } = await admin
+            .from('team_drive_connections')
+            .select('encrypted_refresh_token, root_folder_id, owner_email')
+            .eq('team_id', teamId)
+            .maybeSingle();
+          if (!conn?.encrypted_refresh_token || !conn?.root_folder_id) return null;
+          const refreshToken = await decryptToken(conn.encrypted_refresh_token);
+          const accessToken = await getAccessToken(refreshToken);
+          return {
+            accessToken,
+            rootFolderId: conn.root_folder_id,
+            ownerEmail: conn.owner_email ?? '',
+          };
+        },
+      };
+      if (action === 'archive_exdata') {
+        return await handleArchiveExData(ctx, rawBody);
+      }
+      return await handleNotarizeRevision(ctx, rawBody);
+    }
+
+    if (sessionCheck.isWeb) {
+      return json(
+        { error: 'Visual proof-of-work photo uploads are mobile-only. Live Web App is for paper data entry and read-only viewing.' },
+        403,
+        corsHeaders,
+      );
     }
 
     const body = (await req.json()) as {

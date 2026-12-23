@@ -86,71 +86,20 @@ export function readXlsx(bytes: Uint8Array): string[][] {
   return Array.from(rows, (r) => r ?? []);
 }
 
-/** A one-sheet .xlsx file with the given rows (all text; the first row in bold as a header). */
-export function writeXlsx(rows: string[][], sheetName = 'Items'): Uint8Array {
-  const colName = (i: number) => {
-    let s = '';
-    for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
-    return s;
-  };
-  const sheetRows = rows
-    .map(
-      (r, ri) =>
-        `<row r="${ri + 1}">${r
-          .map(
-            (v, ci) =>
-              `<c r="${colName(ci)}${ri + 1}" t="inlineStr"${ri === 0 ? ' s="1"' : ''}><is><t xml:space="preserve">${encode(v)}</t></is></c>`,
-          )
-          .join('')}</row>`,
-    )
-    .join('');
-  const widths = (rows[0] ?? [])
-    .map((_, i) => `<col min="${i + 1}" max="${i + 1}" width="16" customWidth="1"/>`)
-    .join('');
-  const x = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
-  return zipSync({
-    '[Content_Types].xml': strToU8(
-      `${x}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">` +
-        '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
-        '<Default Extension="xml" ContentType="application/xml"/>' +
-        '<Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/>' +
-        '<Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>' +
-        '<Override PartName="/xl/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.styles+xml"/>' +
-        '</Types>',
-    ),
-    '_rels/.rels': strToU8(
-      `${x}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/>' +
-        '</Relationships>',
-    ),
-    'xl/workbook.xml': strToU8(
-      `${x}<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">` +
-        `<sheets><sheet name="${encode(sheetName)}" sheetId="1" r:id="rId1"/></sheets></workbook>`,
-    ),
-    'xl/_rels/workbook.xml.rels': strToU8(
-      `${x}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">` +
-        '<Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/>' +
-        '<Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>' +
-        '</Relationships>',
-    ),
-    'xl/styles.xml': strToU8(
-      `${x}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
-        '<fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts>' +
-        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
-        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
-        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
-        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>' +
-        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
-        '</styleSheet>',
-    ),
-    'xl/worksheets/sheet1.xml': strToU8(
-      `${x}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
-        `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
-        `${widths ? `<cols>${widths}</cols>` : ''}<sheetData>${sheetRows}</sheetData></worksheet>`,
-    ),
-  });
-}
+export type XlsxSheetSpec = {
+  name: string;
+  rows: string[][];
+  /** 0-based column indices written as numeric cells with format `#,##0.###`. */
+  numericCols?: number[];
+  /** 0-based column indices written as numeric cells with integer format `#,##0`. */
+  integerCols?: number[];
+  /** Freeze the first row as header (default: true when multiple rows exist). */
+  freezeHeader?: boolean;
+  /** Add an Excel auto-filter over the table range (default: true when multiple rows exist). */
+  autoFilter?: boolean;
+};
+
+const NUMERIC_VALUE_RE = /^-?(?:\d+\.?\d*|\.\d+)$/;
 
 function sanitizeSheetName(raw: string, index: number, used: Set<string>): string {
   const cleaned = raw.replace(/[:\\/?*\[\]]/g, ' ').replace(/\s+/g, ' ').trim();
@@ -165,9 +114,38 @@ function sanitizeSheetName(raw: string, index: number, used: Set<string>): strin
   return candidate;
 }
 
-/** Builds a multi-sheet .xlsx workbook (frozen bold headers & sized columns) without native dependencies. */
-export function writeMultiSheetXlsx(sheets: { name: string; rows: string[][] }[]): Uint8Array {
-  const list = sheets.length > 0 ? sheets : [{ name: 'Sheet1', rows: [['']] }];
+function buildStylesXml(): string {
+  const x = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+  return (
+    `${x}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
+    '<numFmts count="1"><numFmt numFmtId="164" formatCode="#,##0.###"/></numFmts>' +
+    '<fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><color rgb="FF0F172A"/><name val="Arial"/></font></fonts>' +
+    '<fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE2E8F0"/></patternFill></fill></fills>' +
+    '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border><left/><right/><top/><bottom style="thin"><color rgb="FFCBD5E1"/></bottom><diagonal/></border></borders>' +
+    '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
+    '<cellXfs count="4">' +
+    '<xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+    '<xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1"/>' +
+    '<xf numFmtId="3" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
+    '<xf numFmtId="164" fontId="0" fillId="0" borderId="0" xfId="0" applyNumberFormat="1"/>' +
+    '</cellXfs>' +
+    '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
+    '</styleSheet>'
+  );
+}
+
+/** A one-sheet .xlsx file with frozen header, auto-filter, column sizing, and optional numeric formatting. */
+export function writeXlsx(
+  rows: string[][],
+  sheetName = 'Items',
+  options?: Omit<XlsxSheetSpec, 'name' | 'rows'>,
+): Uint8Array {
+  return writeMultiSheetXlsx([{ name: sheetName, rows, ...options }]);
+}
+
+/** Builds a multi-sheet .xlsx workbook (frozen headers, auto-filters, numeric formats & fitted columns). */
+export function writeMultiSheetXlsx(sheets: XlsxSheetSpec[]): Uint8Array {
+  const list: XlsxSheetSpec[] = sheets.length > 0 ? sheets : [{ name: 'Sheet1', rows: [['']] }];
   const colName = (i: number) => {
     let s = '';
     for (let n = i + 1; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + ((n - 1) % 26)) + s;
@@ -175,6 +153,7 @@ export function writeMultiSheetXlsx(sheets: { name: string; rows: string[][] }[]
   };
   const usedNames = new Set<string>();
   const resolved = list.map((s, idx) => ({
+    ...s,
     name: sanitizeSheetName(s.name, idx, usedNames),
     rows: s.rows.length > 0 ? s.rows : [['']],
   }));
@@ -217,45 +196,57 @@ export function writeMultiSheetXlsx(sheets: { name: string; rows: string[][] }[]
         `<Relationship Id="rId${resolved.length + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/>` +
         '</Relationships>',
     ),
-    'xl/styles.xml': strToU8(
-      `${x}<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
-        '<fonts count="2"><font><sz val="11"/><name val="Arial"/></font><font><b/><sz val="11"/><name val="Arial"/></font></fonts>' +
-        '<fills count="2"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill></fills>' +
-        '<borders count="1"><border><left/><right/><top/><bottom/><diagonal/></border></borders>' +
-        '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-        '<cellXfs count="2"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
-        '<xf numFmtId="0" fontId="1" fillId="0" borderId="0" xfId="0" applyFont="1"/></cellXfs>' +
-        '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
-        '</styleSheet>',
-    ),
+    'xl/styles.xml': strToU8(buildStylesXml()),
   };
 
   resolved.forEach((s, idx) => {
     const colCount = Math.max(1, ...s.rows.map((r) => r.length));
+    const intCols = new Set(s.integerCols ?? []);
+    const numCols = new Set(s.numericCols ?? []);
+    const shouldFreeze = s.freezeHeader ?? s.rows.length > 1;
+    const shouldFilter = (s.autoFilter ?? s.rows.length > 1) && colCount > 0 && s.rows.length > 0;
+
     const widths = Array.from({ length: colCount }, (_, ci) => {
-      let maxLen = 10;
-      for (const r of s.rows.slice(0, 80)) {
-        const len = String(r[ci] ?? '').length;
+      let maxLen = 8;
+      const sampleCount = Math.min(s.rows.length, 400);
+      for (let ri = 0; ri < sampleCount; ri++) {
+        const raw = String(s.rows[ri]?.[ci] ?? '');
+        const len = ri === 0 ? raw.length + 2 : raw.length;
         if (len > maxLen) maxLen = len;
       }
-      const w = Math.min(44, Math.max(12, maxLen + 3));
+      const w = Math.min(54, Math.max(11, maxLen + 3));
       return `<col min="${ci + 1}" max="${ci + 1}" width="${w}" customWidth="1"/>`;
     }).join('');
+
     const sheetRows = s.rows
       .map(
         (r, ri) =>
           `<row r="${ri + 1}">${r
-            .map(
-              (v, ci) =>
-                `<c r="${colName(ci)}${ri + 1}" t="inlineStr"${ri === 0 ? ' s="1"' : ''}><is><t xml:space="preserve">${encode(String(v ?? ''))}</t></is></c>`,
-            )
+            .map((v, ci) => {
+              const str = String(v ?? '');
+              const trimmed = str.trim();
+              if (ri > 0 && trimmed && (intCols.has(ci) || numCols.has(ci)) && NUMERIC_VALUE_RE.test(trimmed)) {
+                const n = Number(trimmed);
+                if (Number.isFinite(n)) {
+                  const styleIdx = intCols.has(ci) && Number.isInteger(n) ? 2 : 3;
+                  return `<c r="${colName(ci)}${ri + 1}" t="n" s="${styleIdx}"><v>${n}</v></c>`;
+                }
+              }
+              return `<c r="${colName(ci)}${ri + 1}" t="inlineStr"${ri === 0 ? ' s="1"' : ''}><is><t xml:space="preserve">${encode(str)}</t></is></c>`;
+            })
             .join('')}</row>`,
       )
       .join('');
+
+    const viewXml = shouldFreeze
+      ? '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>'
+      : '<sheetViews><sheetView workbookViewId="0"/></sheetViews>';
+    const filterXml = shouldFilter ? `<autoFilter ref="A1:${colName(colCount - 1)}${s.rows.length}"/>` : '';
+
     files[`xl/worksheets/sheet${idx + 1}.xml`] = strToU8(
       `${x}<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">` +
-        `<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>` +
-        `${widths ? `<cols>${widths}</cols>` : ''}<sheetData>${sheetRows}</sheetData></worksheet>`,
+        viewXml +
+        `${widths ? `<cols>${widths}</cols>` : ''}<sheetData>${sheetRows}</sheetData>${filterXml}</worksheet>`,
     );
   });
 

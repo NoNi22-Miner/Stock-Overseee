@@ -32,6 +32,7 @@ export const TEMPLATE_HEADER = [
   'Brand',
   'Mark',
   'Unit',
+  'Weight / Unit (KG)',
   'Min stock',
   'Code',
   'Qty',
@@ -53,6 +54,7 @@ export const TEMPLATE_EXAMPLE = [
   'KP',
   '',
   'Lembar',
+  '62.8',
   '5',
   '',
   '',
@@ -60,9 +62,31 @@ export const TEMPLATE_EXAMPLE = [
   '',
 ];
 
-export const OPNAME_TEMPLATE_HEADER = ['Code', 'Name', 'Qty', 'Location', 'Note'];
+export const OPNAME_TEMPLATE_HEADER = [
+  'Code',
+  'Name',
+  'Label 1',
+  'Label 2',
+  'Label 3',
+  'Unit',
+  'Weight / Unit (KG)',
+  'Qty',
+  'Location',
+  'Note',
+];
 
-export const OPNAME_TEMPLATE_EXAMPLE = ['', "PLAT BESI B · SS400 · 10mm × 4' × 8' · KP", '12', 'WRH', 'Stock opname'];
+export const OPNAME_TEMPLATE_EXAMPLE = [
+  '',
+  "PLAT BESI B · SS400 · 10mm × 4' × 8' · KP",
+  'SS400',
+  '',
+  '',
+  'Lembar',
+  '62.8',
+  '12',
+  'WRH',
+  'Stock opname',
+];
 
 export type ImportStatus = 'new' | 'exists' | 'repeat' | 'problem';
 
@@ -299,7 +323,16 @@ export function checkImport(
       brand: col('brand'),
       mark: col('mark'),
       unit: col('unit'),
-      min: col('min stock'),
+      weight: findCol([
+        'weight / unit (kg)',
+        'weight/unit (kg)',
+        'weight (kg)',
+        'weight_kg',
+        'weight',
+        'berat (kg)',
+        'berat',
+      ]),
+      min: findCol(['min stock', 'min_stock', 'min']),
       code: findCol(CODE_HEADERS),
     };
     const get = (r: string[], i: number) => (i >= 0 ? (r[i] ?? '') : '');
@@ -329,6 +362,20 @@ export function checkImport(
           problem: unitText ? `Unit "${unitText}": use ${UNITS.join(', ')}` : 'No unit',
         });
       }
+      const rawWeight = get(r, idx.weight).trim().replace(',', '.');
+      let weightKg: number | null = null;
+      if (rawWeight) {
+        const w = Number(rawWeight);
+        if (!Number.isFinite(w) || w < 0) {
+          return finish({
+            row: i + 1,
+            source,
+            status: 'problem',
+            problem: 'Weight / Unit (KG) must be 0 or more',
+          });
+        }
+        weightKg = w;
+      }
       const min = Number(get(r, idx.min).replace(',', '.') || 0);
       const labels = idx.labels
         .map((c) => canon('label', get(r, c), 'Label'))
@@ -357,6 +404,7 @@ export function checkImport(
         marks,
         unit,
         min_stock: Number.isFinite(min) && min > 0 ? min : 0,
+        weight_kg: weightKg,
         barcode: get(r, idx.code) || null,
       };
       if (cat) item.size = applySizeDefaults(item.size, cat.size_pattern);

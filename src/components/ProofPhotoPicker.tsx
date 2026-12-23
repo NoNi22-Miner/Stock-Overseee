@@ -32,6 +32,10 @@ export function ProofPhotoPicker({
   const [busy, setBusy] = useState(false);
   const camRef = useRef<CameraView>(null);
 
+  if (Platform.OS === 'web') {
+    return null;
+  }
+
   const canAddMore = photos.length < maxPhotos;
 
   async function onPickStorage() {
@@ -125,11 +129,9 @@ export function ProofPhotoPicker({
 
       {canAddMore && (
         <View style={{ flexDirection: 'row', gap: 8, flexWrap: 'wrap' }}>
-          {Platform.OS !== 'web' && (
-            <Button title="📷 Take Photo" variant="outline" onPress={onOpenCamera} disabled={busy} />
-          )}
+          <Button title="📷 Take Photo" variant="outline" onPress={onOpenCamera} disabled={busy} />
           <Button
-            title={Platform.OS === 'web' ? '📁 Attach Proof PNG / Photo' : '📁 From Storage'}
+            title="📁 From Storage"
             variant="outline"
             onPress={onPickStorage}
             loading={busy}

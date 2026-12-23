@@ -21,7 +21,7 @@ import { categoryForMovementKind, submitProofPhoto } from '../../lib/driveSync';
 import { pickAndReadImageFile, type PickedImageResult } from '../../lib/imageRead';
 import { formatPhotoCode, type JournalDirection } from '../../lib/journalCode';
 import { allocateStockJournalCode } from '../../lib/journalSeq';
-import { stripWebNote } from '../../lib/webNote';
+import { appendWebNote, stripWebNote, webNoteTagForKind } from '../../lib/webNote';
 import {
   formatQty,
   listHistory,
@@ -620,6 +620,13 @@ export default function ScanScreen() {
       setMessage({ ok: false, text: 'Enter valid Date (YYYY-MM-DD) and Time (HH:mm).' });
       return;
     }
+    if (Platform.OS === 'web' && !note.trim()) {
+      setMessage({
+        ok: false,
+        text: `Enter a paper note or tap a quick reason below (saved as "${webNoteTagForKind(mode)}").`,
+      });
+      return;
+    }
     if (validation.bannerError) {
       setLineErrors(validation.lineErrors);
       setMessage({ ok: false, text: validation.bannerError });
@@ -634,6 +641,14 @@ export default function ScanScreen() {
   async function commitAll() {
     if (!parsedDocAtIso) {
       setMessage({ ok: false, text: 'Invalid Date or Time in Step 3.' });
+      setLayer(3);
+      return;
+    }
+    if (Platform.OS === 'web' && !note.trim()) {
+      setMessage({
+        ok: false,
+        text: `Enter a paper note dictating ${mode === 'ADJUST' ? 'Adjust' : mode === 'IN' ? 'Input' : mode === 'OUT' ? 'Output' : 'Transfer'} before saving.`,
+      });
       setLayer(3);
       return;
     }
@@ -743,9 +758,9 @@ export default function ScanScreen() {
       }
     }
 
-    // Attach optional Proof Photos non-blocking into Drive + drive_media when at least 1 stock line succeeded (or only proof attached)
+    // Attach optional Proof Photos non-blocking into Drive + drive_media on mobile only (Web is paper-only).
     const driveNotes: string[] = [];
-    if (proofPhotos.length > 0 && okTexts.length > 0 && batchJournalCode) {
+    if (Platform.OS !== 'web' && proofPhotos.length > 0 && okTexts.length > 0 && batchJournalCode) {
       const cat = categoryForMovementKind(mode);
       const dir: JournalDirection = mode;
       const locId = usesFrom ? fromId : toId;
@@ -1115,33 +1130,45 @@ export default function ScanScreen() {
           {layer === 1 && (
             <View style={{ gap: 12 }}>
               <Card style={{ gap: 10 }}>
-                <Text style={styles.title}>Step 1 · Scan or Search Item(s)</Text>
+                <Text style={styles.title}>
+                  {Platform.OS === 'web' ? 'Step 1 · Paper Data Entry (Web)' : 'Step 1 · Scan or Search Item(s)'}
+                </Text>
                 <Text style={styles.muted}>
-                  Scan 1 or several items, upload a PNG/photo from storage, or search by Size & Label — they go to your{' '}
-                  {docType} list below.
+                  {Platform.OS === 'web'
+                    ? `Paper-only browser mode (no visual proof photos). Search by Size & Label, browse catalog, or use Multi-Row Batch Entry for ${docType}.`
+                    : `Scan 1 or several items, upload a PNG/photo from storage, or search by Size & Label — they go to your ${docType} list below.`}
                 </Text>
 
                 <View style={[styles.row, { flexWrap: 'wrap' }]}>
-                  {splitCamera ? (
+                  {Platform.OS !== 'web' &&
+                    (splitCamera ? (
+                      <Button
+                        title="Hide camera"
+                        variant="outline"
+                        color={kindColor[mode]}
+                        onPress={() => setCameraAside(false)}
+                        style={{ flex: 1 }}
+                      />
+                    ) : width >= 700 ? (
+                      <Button
+                        title="Open side camera"
+                        color={kindColor[mode]}
+                        onPress={() => setCameraAside(true)}
+                        style={{ flex: 1 }}
+                      />
+                    ) : (
+                      <Button
+                        title="Scan camera (Code / OCR)"
+                        color={kindColor[mode]}
+                        onPress={() => setCamera(true)}
+                        style={{ flex: 1 }}
+                      />
+                    ))}
+                  {Platform.OS === 'web' && (
                     <Button
-                      title="Hide camera"
-                      variant="outline"
-                      color={kindColor[mode]}
-                      onPress={() => setCameraAside(false)}
-                      style={{ flex: 1 }}
-                    />
-                  ) : width >= 700 ? (
-                    <Button
-                      title="Open side camera"
-                      color={kindColor[mode]}
-                      onPress={() => setCameraAside(true)}
-                      style={{ flex: 1 }}
-                    />
-                  ) : (
-                    <Button
-                      title="Scan camera (Code / OCR)"
-                      color={kindColor[mode]}
-                      onPress={() => setCamera(true)}
+                      title="📋 Batch Paper Grid (IN / OUT / Adjust)"
+                      color={colors.primary}
+                      onPress={() => router.push('/paper-entry')}
                       style={{ flex: 1 }}
                     />
                   )}
@@ -1585,24 +1612,80 @@ export default function ScanScreen() {
               </View>
 
               <Field
-                label={anySpecialGrade ? 'Note / Remark (non-standard grade)' : 'Note / Remark (optional)'}
+                label={
+                  Platform.OS === 'web'
+                    ? `Paper Note / Reason (${mode === 'ADJUST' ? 'Adjust / Opname' : mode === 'IN' ? 'Input' : mode === 'OUT' ? 'Output' : 'Transfer'} — required on Web)`
+                    : anySpecialGrade
+                      ? 'Note / Remark (non-standard grade)'
+                      : 'Note / Remark (optional)'
+                }
                 value={note}
                 onChangeText={setNote}
-                placeholder={anySpecialGrade ? 'Reason for non-standard grade, customer, truck…' : 'Truck plate or remarks…'}
+                placeholder={
+                  Platform.OS === 'web'
+                    ? mode === 'ADJUST'
+                      ? 'e.g. Stock Opname / Physical count adjustment from paper…'
+                      : mode === 'IN'
+                        ? 'e.g. Paper Input DO/SJ number, supplier…'
+                        : mode === 'OUT'
+                          ? 'e.g. Paper Output DO/SJ number, customer…'
+                          : 'e.g. Paper Transfer note…'
+                    : anySpecialGrade
+                      ? 'Reason for non-standard grade, customer, truck…'
+                      : 'Truck plate or remarks…'
+                }
                 maxLength={400}
               />
 
-              <ProofPhotoPicker
-                photos={proofPhotos}
-                onChange={setProofPhotos}
-                title="Proof Photo / SJ Scan (optional)"
-                subtitle={`Routes automatically to Owner Drive ${mode === 'IN' ? 'Input/' : 'Output/'} with searchable Photo Code`}
-              />
-
               {Platform.OS === 'web' && (
-                <Text style={{ color: colors.primary, fontWeight: '600' }}>
-                  Web / PC Mode · Does not consume mobile device slot · Saved entries auto-tag &quot;Updated with WEB&quot;.
-                </Text>
+                <View style={{ gap: 6 }}>
+                  <Text style={styles.muted}>Quick Web paper note:</Text>
+                  <View style={styles.chipRow}>
+                    {(mode === 'ADJUST'
+                      ? ['Paper Adjust / Count', 'Stock Opname Correction', 'Physical Audit Recount']
+                      : mode === 'IN'
+                        ? ['Paper Input (SJ/DO)', 'Supplier Paper Receipt', 'Opening / Restock Entry']
+                        : mode === 'OUT'
+                          ? ['Paper Output (DO/SJ)', 'Counter Sale (OTC)', 'Manual Paper Dispatch']
+                          : ['Paper Transfer (TGO)', 'Warehouse Transfer Entry']
+                    ).map((preset) => (
+                      <Chip
+                        key={preset}
+                        label={preset}
+                        active={note.trim() === preset}
+                        color={kindColor[mode]}
+                        onPress={() => setNote(preset)}
+                      />
+                    ))}
+                  </View>
+                </View>
+              )}
+
+              {Platform.OS !== 'web' ? (
+                <ProofPhotoPicker
+                  photos={proofPhotos}
+                  onChange={setProofPhotos}
+                  title="Proof Photo / SJ Scan (optional)"
+                  subtitle={`Routes automatically to Owner Drive ${mode === 'IN' ? 'Input/' : 'Output/'} with searchable Photo Code`}
+                />
+              ) : (
+                <View
+                  style={{
+                    backgroundColor: '#EFF6FF',
+                    borderColor: '#93C5FD',
+                    borderWidth: 1,
+                    borderRadius: 10,
+                    padding: 10,
+                    gap: 2,
+                  }}
+                >
+                  <Text style={{ color: '#1E40AF', fontWeight: '700', fontSize: fs(12) }}>
+                    Paper-Only Live Web · Visual proof photos are mobile-only
+                  </Text>
+                  <Text style={{ color: '#1D4ED8', fontSize: fs(12) }}>
+                    Audit tag: {webNoteTagForKind(mode)} (no mobile device slot used)
+                  </Text>
+                </View>
               )}
 
               <View style={styles.row}>
@@ -1648,15 +1731,15 @@ export default function ScanScreen() {
                     Customer / Container: {[customerName.trim(), containerNumber.trim() ? `[${containerNumber.trim()}]` : ''].filter(Boolean).join(' ')}
                   </Text>
                 )}
-                {proofPhotos.length > 0 && (
+                {Platform.OS !== 'web' && proofPhotos.length > 0 && (
                   <Text style={{ color: colors.primary, fontWeight: '700' }}>
                     Proof Photos Attached: {proofPhotos.length} → Owner Drive ({mode === 'IN' ? 'Input' : 'Output'})
                   </Text>
                 )}
                 {!!note.trim() && <Text style={styles.muted}>Note: {note.trim()}</Text>}
                 {Platform.OS === 'web' && (
-                  <Text style={{ color: colors.primary, fontWeight: '600' }}>
-                    Note tag on Web: Updated with WEB (no mobile device slot used)
+                  <Text style={{ color: colors.primary, fontWeight: '700' }}>
+                    Web Audit Note: {appendWebNote(note, mode)}
                   </Text>
                 )}
                 {plan.locked && (
